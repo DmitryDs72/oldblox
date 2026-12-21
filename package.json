@@ -1,7 +1,7 @@
 {
   "name": "oldblox",
   "version": "2.0.0",
-  "description": "OLDBLOX - classic 2011-2014 style 3D game platform (accounts, catalog, studio, multiplayer)",
+  "description": "OLDBLOX - retro 2011-2014 style platform: accounts, catalog, studio, 3D multiplayer (Three.js + Socket.io)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
