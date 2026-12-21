@@ -65,7 +65,8 @@ function sanitizeSkin(s) {
     colors,
     hat: HATS.includes(s.hat) ? s.hat : 'none',
     face: FACES.includes(s.face) ? s.face : 'default',
-    shirt: SHIRTS.includes(s.shirt) ? s.shirt : 'none'
+    shirt: SHIRTS.includes(s.shirt) ? s.shirt : 'none',
+    capDir: s.capDir === 'back' ? 'back' : 'front'
   };
 }
 
