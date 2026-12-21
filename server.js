@@ -1,26 +1,8 @@
-'use strict';
-/* ===================================================================
-   OLDBLOX server — Express + Socket.io + JSON database
-   Env: PORT, DATA_DIR (папка для database.json, напр. Render Disk),
-        BUILDERMAN_PASSWORD / OLDBLOX_PASSWORD (пароль при первом создании, по умолчанию "123"),
-        REF_UNIQUE_IP=1 (считать рефералов только с уникальных IP)
-
-   Контракт Socket.io (для game.js):
-   client -> server: auth(token), joinPlace({placeId}), leavePlace, state{pos,rot,anim,hold},
-     attack{type:'swing'|'lunge'}, throwBall{pos,vel}, shoot{pos,vel}, rocket{pos,vel},
-     projHit{projId,target}, rocketBoom{projId,pos}, buildWall{pos,rot}, cola, chat(text), reset
-   server -> client: init, playerJoined, playerLeft, state, attack, projectile, explosion,
-     wallBuilt, wallRemoved, cola, hpUpdate, playerDied, respawn, tixAward, tix, badge,
-     chat, leaderboard, kicked
-   Идентификатор игрока в комнате = socket.id.
-   builtin-ключи предметов: hats(domino,valkyrie,fedora,cap,shades,hardhat),
-     faces(default,epic,chill,stitch,skeptical), tshirts(R,cola,radiation,skull),
-     shirts(shirt_red,shirt_stripes,shirt_green), pants(pants_blue,pants_black,pants_khaki),
-     gears(sword,superball,trowel,cola,paintball,rocket)
-=================================================================== */
-const path = require('path');
+/* ===== OLDBLOX server: Express + Socket.io + database.json ===== */
 const fs = require('fs');
+const path = require('path');
 const http = require('http');
+const util = require('util');
 const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
@@ -28,1133 +10,1071 @@ const { Server } = require('socket.io');
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DB_FILE = path.join(DATA_DIR, 'database.json');
-const REF_UNIQUE_IP = process.env.REF_UNIQUE_IP === '1';
-try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) { /* ignore */ }
-
-/* ---------------------------------------------------------------
-   КОНСТАНТЫ
---------------------------------------------------------------- */
-const CREATOR_COLOR = '#FFFF00';
-const NICK_COLORS = ['#ff0000', '#0000ff', '#00b000', '#8a2be2', '#ff8c00'];
-const DAILY_TIX = 10;
-const KO_TIX = 5;
+const MAX_DB_BYTES = 80 * 1024 * 1024; // лимит хранимых файлов (obj/glb/png/jpg)
 const SESSION_MS = 30 * 24 * 3600 * 1000;
-const ARENA_PLACE_ID = 1;
-const MAX_IMG_BYTES = 1024 * 1024;
-const MAX_MODEL_BYTES = 4 * 1024 * 1024;
 
-const PALETTE = [
-  { name: 'Bright yellow', hex: '#f5cd30' }, { name: 'Bright blue', hex: '#0d69ac' },
-  { name: 'Br. yellowish green', hex: '#a4bd47' }, { name: 'Bright red', hex: '#c4281c' },
-  { name: 'White', hex: '#f2f3f3' }, { name: 'Really black', hex: '#111111' },
-  { name: 'Nougat', hex: '#cc8e69' }, { name: 'Medium stone grey', hex: '#a3a2a5' },
-  { name: 'Bright orange', hex: '#da8541' }, { name: 'Bright violet', hex: '#6b327c' },
-  { name: 'Dark green', hex: '#287f47' }, { name: 'Reddish brown', hex: '#694028' },
-  { name: 'Dark stone grey', hex: '#635f62' }, { name: 'Medium blue', hex: '#6e99ca' },
-  { name: 'Br. green', hex: '#4b974b' }, { name: 'Hot pink', hex: '#ff66cc' }
-];
-const PALETTE_HEX = new Set(PALETTE.map((p) => p.hex));
-const BODY_PARTS = ['head', 'torso', 'leftArm', 'rightArm', 'leftLeg', 'rightLeg'];
+const app = express();
+app.set('trust proxy', 1);
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: false }, maxHttpBufferSize: 2e5 });
+
+/* =====================================================================
+   КОНСТАНТЫ
+===================================================================== */
+const BRICKCOLORS = [
+  ['Bright yellow', '#f5cd30'], ['Bright blue', '#0d69ac'], ['Br. yellowish green', '#a4bd47'], ['Bright red', '#c4281c'],
+  ['White', '#f2f3f3'], ['Really black', '#111111'], ['Nougat', '#cc8e69'], ['Medium stone grey', '#a3a2a5'],
+  ['Bright orange', '#da8541'], ['Bright violet', '#6b327c'], ['Dark green', '#287f47'], ['Bright bluish green', '#009b9b'],
+  ['Pastel blue', '#80bbdb'], ['Hot pink', '#ff66cc'], ['Brown', '#7c5c46'], ['Dark stone grey', '#635f62']
+].map((c) => ({ name: c[0], hex: c[1] }));
+const COLOR_SET = new Set(BRICKCOLORS.map((c) => c.hex));
+const MATERIALS = ['plastic', 'smooth', 'wood', 'slate', 'ice', 'neon'];
+const PART_TYPES = ['part', 'sphere', 'wedge', 'spawn', 'truss', 'kill', 'speed', 'tree', 'house'];
+const ASSET_TYPES = ['hat', 'face', 'shirt', 'pants', 'tshirt', 'gear'];
 const DEFAULT_COLORS = {
   head: '#f5cd30', torso: '#0d69ac', leftArm: '#f5cd30', rightArm: '#f5cd30', leftLeg: '#a4bd47', rightLeg: '#a4bd47'
 };
-const ITEM_TYPES = ['hat', 'face', 'shirt', 'pants', 'tshirt', 'gear'];
-const GEARS = ['sword', 'superball', 'trowel', 'cola', 'paintball', 'rocket'];
-const DEFAULT_GEARS = ['sword', 'superball', 'trowel', 'cola'];
+const PARTS = Object.keys(DEFAULT_COLORS);
+const NICK_COLORS = ['#ff0000', '#0000ff', '#00b000', '#8a2be2', '#ff8c00'];
+const CREATOR_COLOR = '#FFFF00';
 
 const BADGES = {
-  admin: { name: 'Administrator / Creator', cat: 'oldblox', icon: 'admin', desc: 'Official OLDBLOX Administrator and Creator.' },
-  veteran: { name: 'Veteran', cat: 'oldblox', icon: 'veteran', desc: 'Awarded to accounts that are at least one year old.' },
-  inviter: { name: 'Inviter / Ambassador', cat: 'oldblox', icon: 'inviter', desc: 'Invited 3 friends to OLDBLOX.' },
-  combat_initiation: { name: 'Combat Initiation', cat: 'player', icon: 'combat1', desc: 'Knocked out 10 players on Sword Arena.', ko: 10 },
-  warrior: { name: 'Warrior', cat: 'player', icon: 'combat2', desc: 'Knocked out 100 players on Sword Arena.', ko: 100 },
-  bloxxer: { name: 'Bloxxer', cat: 'player', icon: 'combat3', desc: 'Knocked out 1000 players on Sword Arena.', ko: 1000 }
+  admin: { name: 'Administrator / Creator', desc: 'This badge identifies an OLDBLOX administrator and creator.' },
+  veteran: { name: 'Veteran', desc: 'This badge recognizes members who have played OLDBLOX for one year or more.' },
+  inviter: { name: 'Inviter / Ambassador', desc: 'This badge is awarded to members who invited 3 friends to OLDBLOX.' },
+  combat1: { name: 'Combat Initiation', desc: 'Awarded for knocking out 10 players on Sword Arena.' },
+  warrior: { name: 'Warrior', desc: 'Awarded for knocking out 100 players on Sword Arena.' },
+  bloxxer: { name: 'Bloxxer', desc: 'Awarded for knocking out 1000 players on Sword Arena.' }
 };
+const COMBAT = [['combat1', 10], ['warrior', 100], ['bloxxer', 1000]];
+const ARENA_ID = 1;
 
-const SEED_ITEMS = [
-  ['hat', 'domino', 'Domino Crown', 100], ['hat', 'valkyrie', 'Valkyrie Helm', 75], ['hat', 'fedora', 'Bluesteel Fedora', 25],
-  ['hat', 'cap', 'Red Baseball Cap', 0], ['hat', 'shades', 'Classic Shades', 10], ['hat', 'hardhat', 'Builders Club Hard Hat', 0],
-  ['face', 'default', 'Default Face', 0], ['face', 'chill', 'Chill', 0], ['face', 'stitch', 'Stitchface', 0],
-  ['face', 'skeptical', 'Skeptical', 0], ['face', 'epic', 'Epic Face', 0, true],
-  ['tshirt', 'R', 'Classic R', 0], ['tshirt', 'cola', 'Bloxy Cola', 0], ['tshirt', 'radiation', 'Radiation Sign', 0], ['tshirt', 'skull', 'Skull', 0],
-  ['shirt', 'shirt_red', 'Red Long Sleeve', 0], ['shirt', 'shirt_stripes', 'Striped Shirt', 0], ['shirt', 'shirt_green', 'Green Shirt', 0],
-  ['pants', 'pants_blue', 'Blue Jeans', 0], ['pants', 'pants_black', 'Black Pants', 0], ['pants', 'pants_khaki', 'Khaki Pants', 0],
-  ['gear', 'sword', 'Linked Sword', 0], ['gear', 'superball', 'Superball', 0], ['gear', 'trowel', 'Trowel', 0],
-  ['gear', 'cola', 'Bloxy Cola', 0], ['gear', 'paintball', 'Paintball Gun', 50], ['gear', 'rocket', 'Rocket Launcher', 150]
+// Встроенный каталог (процедурная геометрия/текстуры рисуются на клиенте по ключу builtin)
+const BUILTIN = [
+  { type: 'face', key: 'face_default', name: 'Default Face', price: 0 },
+  { type: 'face', key: 'face_epic', name: 'Epic Face', price: 0, offsale: true, desc: 'Exclusive. Awarded to OLDBLOX Ambassadors.' },
+  { type: 'face', key: 'face_chill', name: 'Chill', price: 0 },
+  { type: 'face', key: 'face_stitch', name: 'Stitchface', price: 10 },
+  { type: 'face', key: 'face_skeptical', name: 'Skeptical', price: 0 },
+  { type: 'hat', key: 'hat_domino', name: 'Domino Crown', price: 25 },
+  { type: 'hat', key: 'hat_valkyrie', name: 'Valkyrie Helm', price: 25 },
+  { type: 'hat', key: 'hat_fedora', name: 'Bluesteel Fedora', price: 5 },
+  { type: 'hat', key: 'hat_cap', name: 'Red Baseball Cap', price: 0 },
+  { type: 'hat', key: 'hat_shades', name: 'Classic Shades', price: 0 },
+  { type: 'hat', key: 'hat_hardhat', name: "Builders Club Hard Hat", price: 0 },
+  { type: 'tshirt', key: 'tshirt_R', name: 'Classic R T-Shirt', price: 0 },
+  { type: 'tshirt', key: 'tshirt_cola', name: 'Bloxy Cola T-Shirt', price: 0 },
+  { type: 'tshirt', key: 'tshirt_radiation', name: 'Radiation T-Shirt', price: 5 },
+  { type: 'tshirt', key: 'tshirt_skull', name: 'Skull T-Shirt', price: 5 },
+  { type: 'gear', key: 'gear_sword', name: 'Linked Sword', price: 0 },
+  { type: 'gear', key: 'gear_superball', name: 'Superball', price: 0 },
+  { type: 'gear', key: 'gear_trowel', name: 'Trowel', price: 0 },
+  { type: 'gear', key: 'gear_cola', name: 'Bloxy Cola', price: 0 },
+  { type: 'gear', key: 'gear_paintball', name: 'Paintball Gun', price: 0 },
+  { type: 'gear', key: 'gear_rocket', name: 'Rocket Launcher', price: 0 }
 ];
 
-const ARENA_SPAWNS = [[0, 3, 0], [8, 3, 6], [-8, 3, 6], [8, 3, -6], [-8, 3, -6], [0, 3, 12], [0, 3, -12]];
-const MAX_HP = 100, RESPAWN_MS = 5000, WALL_LIFETIME_MS = 12000, PROJ_LIFETIME_MS = 8000;
-const DAMAGE = { swing: 25, lunge: 45, superball: 20, paintball: 12 };
-const SWORD_RANGE = { swing: 8, lunge: 10 };
-const COOLDOWN = { swing: 350, lunge: 900, superball: 700, paintball: 250, rocket: 1500, wall: 1200, cola: 3000, chat: 400 };
-const ROCKET_RADIUS = 14;
-
-/* ---------------------------------------------------------------
-   БАЗА ДАННЫХ (JSON + автосохранение)
---------------------------------------------------------------- */
+/* =====================================================================
+   БАЗА ДАННЫХ (database.json, автосохранение)
+===================================================================== */
 let db = null, dirty = false, saveTimer = null;
 
-function freshDb() {
+function emptyDb() {
   return {
-    meta: { nextUserId: 1, nextItemId: 1, nextAssetId: 1, nextPlaceId: 1, nextPostId: 1, nextWallId: 1, version: 2 },
-    users: {}, items: {}, assets: {}, places: {}, posts: {}, sessions: {}
+    meta: { nextUserId: 3, nextAssetId: 1, nextPlaceId: 2, nextPostId: 1, bytes: 0 },
+    users: {}, assets: {}, places: {}, posts: [], files: {}, sessions: {}
   };
 }
-function loadDbFile() {
-  try {
-    if (fs.existsSync(DB_FILE)) return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  } catch (e) {
-    console.error('DB load failed:', e.message);
-    try { fs.copyFileSync(DB_FILE, DB_FILE + '.corrupt-' + Date.now()); } catch (_) { /* ignore */ }
-  }
-  return null;
+function normalizeDb() {
+  const e = emptyDb();
+  db.meta = Object.assign(e.meta, db.meta || {});
+  ['users', 'assets', 'places', 'files', 'sessions'].forEach((k) => { if (!db[k] || typeof db[k] !== 'object') db[k] = e[k]; });
+  if (!Array.isArray(db.posts)) db.posts = [];
+  let bytes = 0;
+  for (const id in db.files) bytes += (db.files[id].b64 || '').length * 0.75;
+  db.meta.bytes = Math.floor(bytes);
 }
 function saveNow() {
+  clearTimeout(saveTimer); saveTimer = null; dirty = false;
   try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
     const tmp = DB_FILE + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(db));
     fs.renameSync(tmp, DB_FILE);
-    dirty = false;
-  } catch (e) { console.error('DB save failed:', e.message); }
+  } catch (e) { console.error('DB save failed:', e.message); dirty = true; }
 }
 function markDirty() {
   dirty = true;
-  if (!saveTimer) saveTimer = setTimeout(() => { saveTimer = null; if (dirty) saveNow(); }, 1500);
+  if (!saveTimer) saveTimer = setTimeout(saveNow, 2000);
 }
 setInterval(() => { if (dirty) saveNow(); }, 30000);
-['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => { saveNow(); process.exit(0); }));
+function shutdown() { try { saveNow(); } catch (e) { /* ignore */ } process.exit(0); }
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
 
-/* ---------------------------------------------------------------
+/* =====================================================================
    УТИЛИТЫ
---------------------------------------------------------------- */
-class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-const fail = (status, msg) => { throw new HttpError(status, msg); };
-const nowIso = () => new Date().toISOString();
-const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
-const clampNum = (v, min, max, def = 0) => { v = Number(v); return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : def; };
+===================================================================== */
+const scrypt = util.promisify(crypto.scrypt);
+const now = () => Date.now();
+const clampNum = (v, a, b, d = 0) => { v = Number(v); return Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
 const hexOk = (s) => typeof s === 'string' && /^#[0-9a-fA-F]{6}$/.test(s);
-const cleanText = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, max);
+const text = (s, max) => String(s == null ? '' : s).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, max);
+const line = (s, max) => text(s, max).replace(/\n+/g, ' ');
+const todayKey = () => new Date().toISOString().slice(0, 10);
 
-function hashPass(p) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  return salt + ':' + crypto.scryptSync(p, salt, 32).toString('hex');
+async function hashPw(pw, salt) { return (await scrypt(String(pw), salt, 32)).toString('hex'); }
+async function checkPw(user, pw) {
+  const a = Buffer.from(await hashPw(pw, user.salt), 'hex'), b = Buffer.from(user.passHash, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-function checkPass(p, stored) {
-  try {
-    const [salt, h] = String(stored).split(':');
-    const c = crypto.scryptSync(String(p), salt, 32);
-    return crypto.timingSafeEqual(c, Buffer.from(h, 'hex'));
-  } catch (e) { return false; }
-}
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
-const rateMap = new Map();
-function rate(key, limit, windowMs) {
-  const t = Date.now();
-  const arr = (rateMap.get(key) || []).filter((x) => t - x < windowMs);
-  if (arr.length >= limit) { rateMap.set(key, arr); return false; }
-  arr.push(t); rateMap.set(key, arr); return true;
+const buckets = new Map();
+function rl(key, max, windowMs) {
+  const t = now(); let b = buckets.get(key);
+  if (!b || t > b.reset) { b = { n: 0, reset: t + windowMs }; buckets.set(key, b); }
+  b.n++; return b.n <= max;
 }
-setInterval(() => {
-  const t = Date.now();
-  for (const [k, arr] of rateMap) { if (!arr.length || t - arr[arr.length - 1] > 3600000) rateMap.delete(k); }
-}, 600000);
+setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t > b.reset) buckets.delete(k); }, 60000);
 
-/* ---------------------------------------------------------------
-   ПРЕДМЕТЫ / ПОЛЬЗОВАТЕЛИ / СИД
---------------------------------------------------------------- */
-function findBuiltin(type, key) {
-  for (const id in db.items) { const it = db.items[id]; if (it.type === type && it.builtin === key) return it; }
-  return null;
+const getUser = (id) => db.users[String(id)] || null;
+function findUser(q) {
+  q = String(q == null ? '' : q).trim(); if (!q) return null;
+  if (/^#?\d+$/.test(q)) return getUser(q.replace('#', ''));
+  const l = q.toLowerCase();
+  return Object.values(db.users).find((u) => u.usernameLower === l) || null;
 }
-function createItem(o) {
-  const id = db.meta.nextItemId++;
-  const it = {
-    id, type: o.type, name: o.name, desc: o.desc || '', creatorId: o.creatorId, price: o.price || 0,
-    builtin: o.builtin || null, assetId: o.assetId || null, model: o.model || null,
-    exclusive: !!o.exclusive, offSale: false, sales: 0, created: nowIso()
+const nickColorFor = (u) => (u.creator ? CREATOR_COLOR : NICK_COLORS[u.id % NICK_COLORS.length]);
+
+/* =====================================================================
+   КАТАЛОГ / АССЕТЫ
+===================================================================== */
+function assetSummary(a) {
+  const c = getUser(a.creatorId);
+  return {
+    id: a.id, type: a.type, name: a.name, desc: a.desc || '', price: a.price || 0, creatorId: a.creatorId,
+    creatorName: c ? c.username : '?', created: a.created, builtin: a.builtin || null, fileType: a.fileType || null,
+    config: a.config || null, offsale: !!a.offsale
   };
-  db.items[id] = it;
-  return it;
 }
-function defaultAvatar() {
-  return { colors: Object.assign({}, DEFAULT_COLORS), hats: [], face: null, shirt: null, pants: null, tshirt: null };
-}
-function addInventory(user, itemId) {
-  if (!user.inventory.includes(itemId)) { user.inventory.push(itemId); return true; }
-  return false;
-}
-function createUser(username, password, opts) {
-  opts = opts || {};
-  const id = opts.id || db.meta.nextUserId;
-  db.meta.nextUserId = Math.max(db.meta.nextUserId, id + 1);
-  const u = {
-    id, username, usernameLower: username.toLowerCase(), pass: hashPass(password),
-    joinDate: opts.joinDate || nowIso(), tix: 0, lastDaily: '', role: opts.role || 'user',
-    refBy: null, refs: [], refIps: [], placeVisits: 0, kos: 0, wos: 0, kosArena: 0, blurb: '', wall: [],
-    inventory: [], badges: [], avatar: defaultAvatar(), vetSim: 0, lastSeen: Date.now(), regIp: opts.ip || ''
+function createAsset(o) {
+  const id = db.meta.nextAssetId++;
+  const a = {
+    id, type: o.type, name: line(o.name, 40) || 'Unnamed', desc: text(o.desc, 300), creatorId: o.creatorId,
+    price: Math.floor(clampNum(o.price, 0, 1000, 0)), created: now(), builtin: o.builtin || null,
+    fileType: o.fileType || null, config: o.config || null, offsale: !!o.offsale
   };
-  db.users[id] = u;
-  const face = findBuiltin('face', 'default');
-  if (face) { addInventory(u, face.id); u.avatar.face = face.id; }
-  DEFAULT_GEARS.forEach((g) => { const it = findBuiltin('gear', g); if (it) addInventory(u, it.id); });
-  return u;
-}
-function ensureSeeds() {
-  db.meta = Object.assign({ nextUserId: 1, nextItemId: 1, nextAssetId: 1, nextPlaceId: 1, nextPostId: 1, nextWallId: 1, version: 2 }, db.meta || {});
-  ['users', 'items', 'assets', 'places', 'posts', 'sessions'].forEach((k) => { if (!db[k]) db[k] = {}; });
-
-  if (!db.users[1]) {
-    createUser('Builderman', process.env.BUILDERMAN_PASSWORD || '123', { id: 1, role: 'creator', joinDate: '2006-01-01T00:00:00.000Z' });
+  db.assets[id] = a;
+  if (o.buf) {
+    db.files[id] = { mime: o.mime, b64: o.buf.toString('base64') };
+    db.meta.bytes += o.buf.length;
   }
-  if (!db.users[2]) {
-    createUser('OLDBLOX', process.env.OLDBLOX_PASSWORD || '123', { id: 2, role: 'official', joinDate: '2006-01-01T00:00:00.000Z' });
-  }
-  db.meta.nextUserId = Math.max(db.meta.nextUserId, 3);
-
-  SEED_ITEMS.forEach((s) => {
-    if (!findBuiltin(s[0], s[1])) createItem({ type: s[0], builtin: s[1], name: s[2], price: s[3], exclusive: !!s[4], creatorId: 2, desc: 'Official OLDBLOX item.' });
-  });
-  // Выдать дефолты старым аккаунтам, если не было
-  Object.values(db.users).forEach((u) => {
-    const face = findBuiltin('face', 'default');
-    if (face && !u.inventory.includes(face.id)) addInventory(u, face.id);
-    if (face && !u.avatar.face) u.avatar.face = face.id;
-    DEFAULT_GEARS.forEach((g) => { const it = findBuiltin('gear', g); if (it) addInventory(u, it.id); });
-    checkBadges(u);
-  });
-
-  if (!db.places[ARENA_PLACE_ID]) {
-    db.places[ARENA_PLACE_ID] = {
-      id: ARENA_PLACE_ID, name: 'Sword Arena (SFOTH / Crossroads Classic)',
-      desc: 'The legendary classic arena with bridges, towers and swords. Knock out players to earn Combat badges: 10 / 100 / 1000 KOs.',
-      creatorId: 1, official: true, builtin: 'sword_arena', data: null, visits: 0, created: nowIso()
-    };
-  }
-  db.meta.nextPlaceId = Math.max(db.meta.nextPlaceId, 2);
-}
-
-db = loadDbFile() || freshDb();
-
-/* ---------------------------------------------------------------
-   БЕЙДЖИ И РЕФЕРАЛЫ
---------------------------------------------------------------- */
-const userSockets = new Map(); // userId -> Set(socket.id)
-let io = null;
-function notifyUser(userId, ev, data) {
-  const set = userSockets.get(userId); if (!set || !io) return;
-  set.forEach((sid) => io.to(sid).emit(ev, data));
-}
-function hasBadge(u, id) { return u.badges.some((b) => b.id === id); }
-function grantBadge(u, id) {
-  if (!BADGES[id] || hasBadge(u, id)) return false;
-  u.badges.push({ id, date: nowIso() });
   markDirty();
-  notifyUser(u.id, 'badge', { id, name: BADGES[id].name });
-  return true;
+  return a;
 }
-function accountAgeDays(u) { return (Date.now() - Date.parse(u.joinDate)) / 86400000 + (u.vetSim || 0); }
-function checkBadges(u) {
-  if (u.role === 'creator') grantBadge(u, 'admin');
-  if (accountAgeDays(u) >= 365) grantBadge(u, 'veteran');
-  if ((u.refs || []).length >= 3) grantInviterReward(u);
-  for (const id in BADGES) { const b = BADGES[id]; if (b.ko && u.kosArena >= b.ko) grantBadge(u, id); }
+function defaultFaceId() {
+  const a = Object.values(db.assets).find((x) => x.builtin === 'face_default');
+  return a ? a.id : null;
 }
-function grantInviterReward(u) {
-  grantBadge(u, 'inviter');
-  const epic = findBuiltin('face', 'epic');
-  if (epic && addInventory(u, epic.id)) { markDirty(); notifyUser(u.id, 'tix', u.tix); }
-}
-function claimDaily(u) {
-  const today = new Date().toISOString().slice(0, 10);
-  if (u.lastDaily === today) return false;
-  u.lastDaily = today; u.tix += DAILY_TIX; markDirty();
-  return true;
-}
-function addTix(u, n) { u.tix = Math.max(0, u.tix + n); markDirty(); notifyUser(u.id, 'tix', u.tix); }
+function assetByBuiltin(key) { return Object.values(db.assets).find((x) => x.builtin === key) || null; }
 
-/* ---------------------------------------------------------------
-   ПРЕДСТАВЛЕНИЯ (VIEW)
---------------------------------------------------------------- */
-function itemView(it) {
-  if (!it) return null;
-  const c = db.users[it.creatorId];
-  return {
-    id: it.id, type: it.type, name: it.name, desc: it.desc, price: it.price, builtin: it.builtin,
-    assetId: it.assetId, model: it.model, exclusive: it.exclusive, offSale: it.offSale,
-    sales: it.sales, created: it.created, creatorId: it.creatorId, creatorName: c ? c.username : '?'
-  };
-}
-function lookOf(u) {
-  const a = u.avatar, inv = new Set(u.inventory), get = (id) => (id && inv.has(id) && db.items[id] ? itemView(db.items[id]) : null);
-  return {
-    colors: Object.assign({}, DEFAULT_COLORS, a.colors),
-    hats: (a.hats || []).map(get).filter(Boolean).slice(0, 3),
-    face: get(a.face) || itemView(findBuiltin('face', 'default')),
-    shirt: get(a.shirt), pants: get(a.pants), tshirt: get(a.tshirt)
-  };
-}
-function loadoutOf(u) {
-  const out = [];
-  u.inventory.forEach((id) => { const it = db.items[id]; if (it && it.type === 'gear' && GEARS.includes(it.builtin) && !out.includes(it.builtin)) out.push(it.builtin); });
-  return GEARS.filter((g) => out.includes(g));
-}
-function statusOf(u) {
-  if (roomOfUser.has(u.id)) {
-    const r = roomOfUser.get(u.id); const pl = db.places[r.placeId];
-    return { status: 'In-Game', placeId: r.placeId, placeName: pl ? pl.name : '' };
-  }
-  if (userSockets.has(u.id) || Date.now() - (u.lastSeen || 0) < 180000) return { status: 'Online' };
-  return { status: 'Offline' };
-}
-function nickColorOf(u) { return u.role === 'creator' ? CREATOR_COLOR : NICK_COLORS[u.id % NICK_COLORS.length]; }
-function badgeList(u) { return u.badges.map((b) => Object.assign({ id: b.id, date: b.date }, BADGES[b.id])); }
-function publicUser(u, viewer) {
-  const st = statusOf(u);
-  const wall = (u.wall || []).slice().reverse().slice(0, 50).map((w) => {
-    const a = db.users[w.from];
-    return { id: w.id, from: w.from, fromName: a ? a.username : '?', fromColor: a ? nickColorOf(a) : '#fff', text: w.text, date: w.date };
-  });
-  const v = {
-    id: u.id, username: u.username, joinDate: u.joinDate, role: u.role, isCreator: u.role === 'creator',
-    nickColor: nickColorOf(u), placeVisits: u.placeVisits, kos: u.kos, wos: u.wos, kosArena: u.kosArena,
-    blurb: u.blurb, wall, badges: badgeList(u), status: st.status, placeId: st.placeId || null, placeName: st.placeName || '',
-    look: lookOf(u), invited: (u.refs || []).length
-  };
-  if (viewer && viewer.id === u.id) {
-    v.tix = u.tix; v.refLink = '?ref=' + u.id; v.inventory = u.inventory.slice(); v.avatar = u.avatar;
-  }
-  return v;
-}
-
-/* ---------------------------------------------------------------
-   ПРОВЕРКА ЗАГРУЖАЕМЫХ ФАЙЛОВ
---------------------------------------------------------------- */
-function imageInfo(buf) {
+function sniffImage(buf) {
   if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-    return { mime: 'image/png', w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+    return { mime: 'image/png', ext: 'png', w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
   }
   if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
     let i = 2;
     while (i + 9 < buf.length) {
       if (buf[i] !== 0xff) { i++; continue; }
       const m = buf[i + 1];
-      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { mime: 'image/jpeg', h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+        return { mime: 'image/jpeg', ext: 'jpg', h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+      }
       i += 2 + buf.readUInt16BE(i + 2);
     }
+    return { mime: 'image/jpeg', ext: 'jpg', w: 0, h: 0 };
   }
   return null;
 }
-function modelInfo(buf) {
-  if (buf.length > 12 && buf.slice(0, 4).toString('latin1') === 'glTF') return { format: 'glb', mime: 'model/gltf-binary' };
-  const head = buf.slice(0, Math.min(buf.length, 65536)).toString('utf8');
-  if (/[\u0000-\u0008\u000e-\u001f]/.test(head)) return null;
-  const txt = buf.toString('utf8');
-  const v = (txt.match(/^v\s/gm) || []).length, f = (txt.match(/^f\s/gm) || []).length;
-  if (v >= 3 && f >= 1 && v <= 200000) return { format: 'obj', mime: 'text/plain; charset=utf-8' };
+function sniffModel(buf, name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.glb') && buf.length > 12 && buf.toString('latin1', 0, 4) === 'glTF') {
+    return { mime: 'model/gltf-binary', ext: 'glb' };
+  }
+  if (lower.endsWith('.obj') && buf.length > 10) {
+    const head = buf.slice(0, Math.min(buf.length, 8192));
+    if (head.includes(0)) return null;
+    const s = buf.toString('utf8');
+    if (/^v\s+-?[\d.]/m.test(s) && /^f\s+/m.test(s)) return { mime: 'text/plain; charset=utf-8', ext: 'obj' };
+  }
   return null;
 }
-function decodeB64(s, maxBytes) {
-  s = String(s || ''); const i = s.indexOf('base64,'); if (i >= 0) s = s.slice(i + 7);
-  if (s.length > maxBytes * 1.4 + 100) fail(413, 'File is too large');
-  const buf = Buffer.from(s, 'base64');
-  if (!buf.length) fail(400, 'Empty file');
-  if (buf.length > maxBytes) fail(413, 'File is too large');
-  return buf;
-}
-function storeAsset(buf, mime, owner) {
-  const id = db.meta.nextAssetId++;
-  db.assets[id] = { id, mime, size: buf.length, owner, data: buf.toString('base64'), created: nowIso() };
-  return id;
+function sanitizeHatConfig(c) {
+  c = c || {};
+  const v3 = (a, lo, hi, d) => (Array.isArray(a) ? [0, 1, 2].map((i) => clampNum(a[i], lo, hi, d[i])) : d);
+  return { scale: clampNum(c.scale, 0.01, 50, 1), offset: v3(c.offset, -20, 20, [0, 0, 0]), rot: v3(c.rot, -7, 7, [0, 0, 0]) };
 }
 
-function createUploadedItem(creator, body, forceCreatorId, exclusive) {
-  const kind = String(body.kind || '');
-  if (!['tshirt', 'shirt', 'pants', 'face', 'hat'].includes(kind)) fail(400, 'Unsupported asset type');
-  const name = cleanText(body.name, 40); if (name.length < 3) fail(400, 'Name must be 3-40 characters');
-  const desc = cleanText(body.desc, 200);
-  const price = Math.floor(clampNum(body.price, 0, 100000, 0));
-  let assetId = null, model = null;
-
-  if (kind === 'hat') {
-    const buf = decodeB64(body.data, MAX_MODEL_BYTES);
-    const info = modelInfo(buf); if (!info) fail(400, 'Hat must be a valid .obj or .glb file');
-    assetId = storeAsset(buf, info.mime, creator.id);
-    const m = body.model || {};
-    const arr = (a, def, lim) => [0, 1, 2].map((i) => clampNum(a && a[i], -lim, lim, def[i]));
-    model = {
-      assetId, format: info.format, scale: clampNum(m.scale, 0.01, 50, 1),
-      offset: arr(m.offset, [0, 0, 0], 10), rotation: arr(m.rotation, [0, 0, 0], 360)
-    };
-  } else {
-    const buf = decodeB64(body.data, MAX_IMG_BYTES);
-    const info = imageInfo(buf); if (!info) fail(400, 'Image must be a valid PNG or JPG');
-    if (info.w < 16 || info.h < 16 || info.w > 1024 || info.h > 1024) fail(400, 'Image size must be between 16x16 and 1024x1024');
-    assetId = storeAsset(buf, info.mime, creator.id);
-  }
-  const it = createItem({
-    type: kind, name, desc, price, creatorId: forceCreatorId || creator.id, assetId, model, exclusive: !!exclusive
-  });
-  addInventory(creator, it.id);
-  if (forceCreatorId && db.users[forceCreatorId]) addInventory(db.users[forceCreatorId], it.id);
+/* =====================================================================
+   БЕЙДЖИ / ПОЛЬЗОВАТЕЛИ
+===================================================================== */
+function hasBadge(u, k) { return u.badges.some((b) => b.key === k); }
+function awardBadge(u, k) {
+  if (!BADGES[k] || hasBadge(u, k)) return false;
+  u.badges.push({ key: k, time: now() });
+  u.notices.push({ text: 'You earned the "' + BADGES[k].name + '" badge!', time: now() });
+  markDirty(); return true;
+}
+function giveItem(u, assetId) {
+  if (!db.assets[assetId] || u.inventory.includes(assetId)) return false;
+  u.inventory.push(assetId); markDirty(); return true;
+}
+function accountAgeDays(u) { return Math.floor((now() - u.joinDate) / 86400000) + (u.vetOffsetDays || 0); }
+function refreshBadges(u) {
+  const out = [];
+  if (u.creator && awardBadge(u, 'admin')) out.push('admin');
+  if (accountAgeDays(u) >= 365 && awardBadge(u, 'veteran')) out.push('veteran');
+  return out;
+}
+function checkInviter(ref) {
+  if (!ref || ref.referrals.length < 3 || hasBadge(ref, 'inviter')) return;
+  awardBadge(ref, 'inviter');
+  const epic = assetByBuiltin('face_epic');
+  if (epic && giveItem(ref, epic.id)) ref.notices.push({ text: 'You received the exclusive Epic Face!', time: now() });
+}
+function claimDaily(u) {
+  const k = todayKey();
+  if (u.lastDaily === k) return false;
+  u.lastDaily = k; u.tix += 10; markDirty(); return true;
+}
+function newUser(username, passHash, salt, opts) {
+  opts = opts || {};
+  const id = opts.id || db.meta.nextUserId++;
+  const faceId = defaultFaceId();
+  const u = {
+    id, username, usernameLower: username.toLowerCase(), passHash, salt, joinDate: opts.joinDate || now(),
+    creator: !!opts.creator, tix: 0, lastDaily: '', refBy: opts.refBy || null, referrals: [],
+    inventory: faceId ? [faceId] : [],
+    avatar: { colors: Object.assign({}, DEFAULT_COLORS), hats: [], face: faceId, shirt: null, pants: null, tshirt: null, capDir: 'front' },
+    badges: [], notices: [], stats: { kos: 0, wos: 0, arenaKos: 0 }, blurb: '', wall: [], vetOffsetDays: 0,
+    lastSeen: 0, uploads: [], visits: {}
+  };
+  db.users[String(id)] = u;
   markDirty();
-  return it;
+  return u;
 }
-
-/* ---------------------------------------------------------------
-   ПЛЕЙСЫ: САНИТАЙЗЕР ДАННЫХ STUDIO
---------------------------------------------------------------- */
-const PART_TYPES = ['part', 'sphere', 'wedge', 'spawn', 'truss', 'kill', 'speed', 'tree', 'house'];
-const MATERIALS = ['plastic', 'smooth', 'wood', 'slate', 'ice', 'neon'];
-function sanitizePlaceData(d) {
-  if (!d || typeof d !== 'object' || !Array.isArray(d.parts)) fail(400, 'Invalid place data');
-  if (d.parts.length > 4000) fail(400, 'Too many parts (max 4000)');
-  const n3 = (a, def, min, max) => [0, 1, 2].map((i) => clampNum(a && a[i], min, max, def[i]));
-  const parts = d.parts.map((p, i) => ({
-    id: Math.floor(clampNum(p && p.id, 0, 1e9, i + 1)),
-    name: cleanText(p && p.name, 40) || 'Part',
-    type: PART_TYPES.includes(p && p.type) ? p.type : 'part',
-    pos: n3(p && p.pos, [0, 0, 0], -3000, 3000),
-    size: n3(p && p.size, [4, 1.2, 2], 0.2, 2048),
-    rot: n3(p && p.rot, [0, 0, 0], -360, 360),
-    color: hexOk(p && p.color) ? p.color : '#a3a2a5',
-    material: MATERIALS.includes(p && p.material) ? p.material : 'plastic',
-    transparency: clampNum(p && p.transparency, 0, 1, 0),
-    canCollide: !(p && p.canCollide === false),
-    anchored: !(p && p.anchored === false)
-  }));
-  const spawns = (Array.isArray(d.spawns) ? d.spawns : []).slice(0, 16).map((s) => n3(s, [0, 5, 0], -3000, 3000));
+function renderAvatar(u) {
+  const a = u.avatar;
+  const sum = (id) => {
+    const x = id ? db.assets[id] : null;
+    return x ? { id: x.id, type: x.type, builtin: x.builtin || null, fileType: x.fileType || null, config: x.config || null } : null;
+  };
   return {
-    version: 1, parts, spawns,
-    sky: ['day', 'sunset', 'night'].includes(d.sky) ? d.sky : 'day',
-    voidY: clampNum(d.voidY, -2000, -10, -50),
-    baseplate: d.baseplate !== false,
-    gears: (Array.isArray(d.gears) ? d.gears : []).filter((g) => GEARS.includes(g)).slice(0, 6)
+    colors: a.colors, capDir: a.capDir || 'front',
+    hats: (a.hats || []).map(sum).filter(Boolean), face: sum(a.face), shirt: sum(a.shirt), pants: sum(a.pants), tshirt: sum(a.tshirt)
   };
 }
-function spawnsFor(place) {
-  if (place.builtin === 'sword_arena') return ARENA_SPAWNS;
-  const d = place.data || {};
-  const out = [];
-  (d.parts || []).forEach((p) => { if (p.type === 'spawn') out.push([p.pos[0], p.pos[1] + p.size[1] / 2 + 3, p.pos[2]]); });
-  if (!out.length) (d.spawns || []).forEach((s) => out.push(s));
-  return out.length ? out : [[0, 10, 0]];
+
+/* ---------- Сессии ---------- */
+function newSession(uid) {
+  const tok = crypto.randomBytes(32).toString('hex');
+  db.sessions[sha(tok)] = { uid, exp: now() + SESSION_MS };
+  markDirty(); return tok;
 }
-
-/* ---------------------------------------------------------------
-   EXPRESS
---------------------------------------------------------------- */
-const app = express();
-app.set('trust proxy', 1);
-app.disable('x-powered-by');
-const server = http.createServer(app);
-io = new Server(server, { cors: { origin: '*' }, maxHttpBufferSize: 1e5 });
-
-app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
-const jsonSmall = express.json({ limit: '200kb' });
-const jsonUpload = express.json({ limit: '8mb' });
-const jsonPlace = express.json({ limit: '3mb' });
-const jsonRestore = express.json({ limit: '150mb' });
-
-const route = (fn) => async (req, res) => {
-  try { await fn(req, res); } catch (e) {
-    if (e instanceof HttpError) res.status(e.status).json({ error: e.message });
-    else { console.error(e); res.status(500).json({ error: 'Server error' }); }
-  }
-};
-
-function userFromToken(t) {
-  if (!t || typeof t !== 'string') return null;
-  const key = sha(t), s = db.sessions[key];
+function userFromToken(tok) {
+  if (!tok) return null;
+  const s = db.sessions[sha(tok)];
   if (!s) return null;
-  if (Date.now() - s.created > SESSION_MS) { delete db.sessions[key]; return null; }
-  const u = db.users[s.userId]; if (u) u.lastSeen = Date.now();
-  return u || null;
+  if (s.exp < now()) { delete db.sessions[sha(tok)]; return null; }
+  return getUser(s.uid);
 }
-function tokenOf(req) { const h = req.headers.authorization || ''; return h.startsWith('Bearer ') ? h.slice(7) : null; }
-function optAuth(req) { return userFromToken(tokenOf(req)); }
-function needAuth(req) { const u = optAuth(req); if (!u) fail(401, 'Please log in'); return u; }
-function needCreator(req) { const u = needAuth(req); if (u.role !== 'creator') fail(403, 'Creator only'); return u; }
-function newSession(u) {
-  const token = crypto.randomBytes(24).toString('hex');
-  db.sessions[sha(token)] = { userId: u.id, created: Date.now() };
-  markDirty();
-  return token;
+function tokenOf(req) { const h = req.headers.authorization || ''; return h.startsWith('Bearer ') ? h.slice(7) : ''; }
+function auth(req, res, next) {
+  const u = userFromToken(tokenOf(req));
+  if (!u) return res.status(401).json({ error: 'Not logged in' });
+  u.lastSeen = now(); req.user = u; next();
 }
-function findUserByNameOrId(v) {
-  v = String(v == null ? '' : v).trim(); if (!v) return null;
-  const id = parseInt(v.replace(/^#?(id)?/i, ''), 10);
-  if (/^#?\d+$/.test(v) && db.users[id]) return db.users[id];
-  const l = v.toLowerCase();
-  return Object.values(db.users).find((u) => u.usernameLower === l) || null;
+function optAuth(req, res, next) {
+  const u = userFromToken(tokenOf(req)); if (u) u.lastSeen = now(); req.user = u; next();
 }
-function validateUsername(n) {
-  if (!/^[A-Za-z0-9_]{3,20}$/.test(n)) fail(400, 'Username must be 3-20 characters: letters, digits, underscore');
-}
-function validatePassword(p) {
-  if (typeof p !== 'string' || p.length < 4 || p.length > 64) fail(400, 'Password must be 4-64 characters');
-}
-function me(u) {
-  const v = publicUser(u, u);
-  v.isAdmin = u.role === 'creator';
-  return v;
+function adminOnly(req, res, next) {
+  auth(req, res, () => (req.user.creator ? next() : res.status(403).json({ error: 'Creator only' })));
 }
 
-/* ---------- Auth ---------- */
-app.get('/api/config', (req, res) => {
-  res.json({ palette: PALETTE, badges: BADGES, gears: GEARS, itemTypes: ITEM_TYPES, dailyTix: DAILY_TIX, koTix: KO_TIX, creatorColor: CREATOR_COLOR });
-});
+/* ---------- Онлайн-статус ---------- */
+const onlineUsers = new Map(); // uid -> { socketId, placeId }
+function statusOf(u) {
+  const o = onlineUsers.get(u.id);
+  if (o) return { status: 'in-game', placeId: o.placeId };
+  if (now() - (u.lastSeen || 0) < 150000) return { status: 'online' };
+  return { status: 'offline' };
+}
 
-app.post('/api/register', jsonSmall, route(async (req, res) => {
-  if (!rate('reg:' + req.ip, 10, 3600000)) fail(429, 'Too many registrations from your network. Try later.');
-  const username = cleanText(req.body.username, 20), password = req.body.password;
-  validateUsername(username); validatePassword(password);
-  if (findUserByNameOrId(username) && !/^\d+$/.test(username)) fail(409, 'Username is already taken');
-  const user = createUser(username, password, { ip: req.ip });
-  const refId = parseInt(req.body.ref, 10);
-  const referrer = refId && db.users[refId];
-  if (referrer && referrer.id !== user.id) {
-    const ipOk = !REF_UNIQUE_IP || (referrer.regIp !== req.ip && !(referrer.refIps || []).includes(req.ip));
-    if (ipOk) {
-      user.refBy = referrer.id;
-      referrer.refs.push(user.id); (referrer.refIps = referrer.refIps || []).push(req.ip);
-      if (referrer.refs.length >= 3) grantInviterReward(referrer);
+function meView(u, req) {
+  const base = req ? req.protocol + '://' + req.get('host') : '';
+  const notices = u.notices.splice(0, u.notices.length);
+  if (notices.length) markDirty();
+  return {
+    id: u.id, username: u.username, creator: u.creator, tix: u.tix, joinDate: u.joinDate,
+    nickColor: nickColorFor(u),
+    badges: u.badges, avatar: u.avatar, avatarRender: renderAvatar(u),
+    inventory: u.inventory.map((id) => db.assets[id]).filter(Boolean).map(assetSummary),
+    refUrl: base + '/?ref=' + u.id, referrals: u.referrals.length, blurb: u.blurb, notices
+  };
+}
+function placeVisitsOf(u) {
+  return Object.values(db.places).filter((p) => p.creatorId === u.id).reduce((s, p) => s + (p.visits || 0), 0);
+}
+function publicProfile(u) {
+  const st = statusOf(u);
+  return {
+    id: u.id, username: u.username, creator: u.creator, joinDate: u.joinDate, nickColor: nickColorFor(u),
+    status: st.status, placeId: st.placeId || null,
+    avatarRender: renderAvatar(u), badges: u.badges.map((b) => ({ key: b.key, time: b.time })),
+    stats: { kos: u.stats.kos, wos: u.stats.wos, arenaKos: u.stats.arenaKos, placeVisits: placeVisitsOf(u) },
+    blurb: u.blurb,
+    wall: u.wall.slice(-30).reverse().map((w) => {
+      const a = getUser(w.from);
+      return { from: w.from, name: a ? a.username : '?', color: a ? nickColorFor(a) : '#fff', text: w.text, time: w.time };
+    })
+  };
+}
+
+/* =====================================================================
+   КАРТЫ (STUDIO) — ВАЛИДАЦИЯ
+===================================================================== */
+function sanitizeMap(m) {
+  if (!m || typeof m !== 'object' || !Array.isArray(m.parts)) return null;
+  if (JSON.stringify(m).length > 600000) return null;
+  const parts = [];
+  const v3 = (a, lo, hi, d) => (Array.isArray(a) ? [0, 1, 2].map((i) => clampNum(a[i], lo, hi, d[i])) : d);
+  for (const p of m.parts.slice(0, 1500)) {
+    if (!p || !PART_TYPES.includes(p.t)) continue;
+    const o = {
+      t: p.t, n: line(p.n, 40), p: v3(p.p, -3000, 3000, [0, 0, 0]), s: v3(p.s, 0.2, 2000, [4, 1, 2]),
+      r: v3(p.r, -7, 7, [0, 0, 0]), c: hexOk(p.c) ? p.c.toLowerCase() : '#a3a2a5',
+      m: MATERIALS.includes(p.m) ? p.m : 'plastic', a: p.a !== false
+    };
+    if (p.t === 'speed') o.v = clampNum(p.v, 20, 120, 50);
+    parts.push(o);
+  }
+  const sky = ['day', 'dusk', 'night'].includes(m.sky) ? m.sky : 'day';
+  const spawns = parts.filter((p) => p.t === 'spawn').map((p) => [p.p[0], p.p[1] + p.s[1] / 2 + 3, p.p[2]]);
+  let minY = 0; parts.forEach((p) => { minY = Math.min(minY, p.p[1] - p.s[1] / 2); });
+  return { map: { parts, sky }, spawns: spawns.length ? spawns : [[0, 10, 0]], voidY: Math.max(-2500, minY - 60) };
+}
+
+/* =====================================================================
+   SEED
+===================================================================== */
+async function seed() {
+  const bPw = process.env.BUILDERMAN_PASSWORD || '123';
+  const oPw = process.env.OLDBLOX_PASSWORD || '123';
+  if (bPw === '123' || oPw === '123') {
+    console.warn('[SECURITY] Default passwords (123) are active for Builderman/OLDBLOX. ' +
+      'Set BUILDERMAN_PASSWORD and OLDBLOX_PASSWORD env vars on Render.');
+  }
+  // каталог — до пользователей, чтобы defaultFaceId существовал
+  const staging = { creatorId: 2 };
+  for (const b of BUILTIN) {
+    if (!assetByBuiltin(b.key)) {
+      createAsset(Object.assign({}, staging, { type: b.type, name: b.name, desc: b.desc || 'Official OLDBLOX item.', price: b.price, builtin: b.key, offsale: b.offsale }));
     }
   }
-  checkBadges(user);
-  const daily = claimDaily(user);
+  const mk = async (id, name, pw, creator, force) => {
+    let u = getUser(id);
+    if (!u) {
+      const salt = crypto.randomBytes(16).toString('hex');
+      u = newUser(name, await hashPw(pw, salt), salt, { id, creator, joinDate: now() });
+    } else if (force) {
+      u.salt = crypto.randomBytes(16).toString('hex'); u.passHash = await hashPw(pw, u.salt);
+    }
+    u.creator = creator;
+    if (db.meta.nextUserId <= id) db.meta.nextUserId = id + 1;
+    return u;
+  };
+  const b = await mk(1, 'Builderman', bPw, true, !!process.env.BUILDERMAN_PASSWORD);
+  await mk(2, 'OLDBLOX', oPw, false, !!process.env.OLDBLOX_PASSWORD);
+  refreshBadges(b);
+  if (db.meta.nextUserId < 3) db.meta.nextUserId = 3;
+  if (!db.places[ARENA_ID]) {
+    db.places[ARENA_ID] = {
+      id: ARENA_ID, name: 'Sword Arena (SFOTH / Crossroads Classic)',
+      desc: 'The legendary classic arena with bridges, towers and swords. Knock out players to earn Combat badges: 10 / 100 / 1000 KOs!',
+      creatorId: 1, created: now(), visits: 0, builtinMap: 'sword-arena', map: null,
+      spawns: [[0, 3, 0], [8, 3, 6], [-8, 3, 6], [8, 3, -6], [-8, 3, -6], [0, 3, 12], [0, 3, -12]], voidY: -50, official: true
+    };
+  }
+  if (db.meta.nextPlaceId < 2) db.meta.nextPlaceId = 2;
   markDirty();
-  res.json({ token: newSession(user), user: me(user), dailyAwarded: daily ? DAILY_TIX : 0 });
-}));
+}
 
-app.post('/api/login', jsonSmall, route(async (req, res) => {
-  const username = cleanText(req.body.username, 20), password = String(req.body.password || '');
-  if (!rate('login:' + req.ip, 30, 600000) || !rate('loginu:' + username.toLowerCase(), 10, 600000)) fail(429, 'Too many attempts. Try again later.');
-  const u = Object.values(db.users).find((x) => x.usernameLower === username.toLowerCase());
-  if (!u || !checkPass(password, u.pass)) fail(401, 'Incorrect username or password');
-  checkBadges(u);
+function loadDb() {
+  try {
+    if (fs.existsSync(DB_FILE)) db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  } catch (e) {
+    console.error('DB load failed:', e.message);
+    try { fs.copyFileSync(DB_FILE, DB_FILE + '.corrupt-' + Date.now()); } catch (_) { /* ignore */ }
+    db = null;
+  }
+  if (!db) db = emptyDb();
+  normalizeDb();
+}
+
+/* =====================================================================
+   HTTP: ОБЩЕЕ
+===================================================================== */
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
+const J = express.json({ limit: '300kb' });
+const JMED = express.json({ limit: '1mb' });
+const JBIG = express.json({ limit: '8mb' });
+const JHUGE = express.json({ limit: '100mb' });
+
+app.get('/health', (req, res) => res.send('ok'));
+app.get('/api/config', (req, res) => {
+  res.json({ brickColors: BRICKCOLORS, materials: MATERIALS, partTypes: PART_TYPES, assetTypes: ASSET_TYPES, badges: BADGES, dailyTix: 10, koTix: 5, arenaId: ARENA_ID });
+});
+
+/* ---------- Аккаунты ---------- */
+app.post('/api/register', J, async (req, res) => {
+  try {
+    if (!rl('reg:' + req.ip, 10, 3600000)) return res.status(429).json({ error: 'Too many registrations from your network. Try later.' });
+    const b = req.body || {};
+    const username = String(b.username || '').trim(), pw = String(b.password || '');
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) return res.status(400).json({ error: 'Username must be 3-20 letters, digits or _' });
+    if (pw.length < 3 || pw.length > 100) return res.status(400).json({ error: 'Password must be at least 3 characters' });
+    if (findUser(username)) return res.status(400).json({ error: 'Username is already taken' });
+    const salt = crypto.randomBytes(16).toString('hex');
+    const ref = /^\d+$/.test(String(b.ref || '')) ? getUser(b.ref) : null;
+    const u = newUser(username, await hashPw(pw, salt), salt, { refBy: ref ? ref.id : null });
+    claimDaily(u);
+    if (ref && ref.id !== u.id) {
+      ref.referrals.push(u.id);
+      ref.notices.push({ text: username + ' joined OLDBLOX using your invite link!', time: now() });
+      checkInviter(ref);
+    }
+    u.lastSeen = now();
+    res.json({ token: newSession(u.id), me: meView(u, req), dailyAwarded: true });
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Server error' }); }
+});
+
+app.post('/api/login', J, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const name = String(b.username || '').trim();
+    if (!rl('login:' + req.ip, 30, 600000) || !rl('login:' + name.toLowerCase(), 10, 600000)) {
+      return res.status(429).json({ error: 'Too many login attempts. Wait a few minutes.' });
+    }
+    const u = findUser(name);
+    if (!u || !(await checkPw(u, String(b.password || '')))) return res.status(401).json({ error: 'Incorrect username or password' });
+    const daily = claimDaily(u);
+    refreshBadges(u);
+    u.lastSeen = now();
+    res.json({ token: newSession(u.id), me: meView(u, req), dailyAwarded: daily });
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Server error' }); }
+});
+
+app.post('/api/logout', auth, (req, res) => {
+  delete db.sessions[sha(tokenOf(req))]; markDirty(); res.json({ ok: true });
+});
+
+app.get('/api/me', auth, (req, res) => {
+  const u = req.user;
   const daily = claimDaily(u);
-  u.lastSeen = Date.now(); markDirty();
-  res.json({ token: newSession(u), user: me(u), dailyAwarded: daily ? DAILY_TIX : 0 });
-}));
+  refreshBadges(u);
+  res.json({ me: meView(u, req), dailyAwarded: daily });
+});
 
-app.post('/api/logout', route(async (req, res) => {
-  const t = tokenOf(req); if (t) { delete db.sessions[sha(t)]; markDirty(); }
-  res.json({ ok: true });
-}));
+app.post('/api/me/password', auth, J, async (req, res) => {
+  const u = req.user, b = req.body || {};
+  if (!rl('pw:' + u.id, 5, 600000)) return res.status(429).json({ error: 'Too many attempts' });
+  if (!(await checkPw(u, String(b.oldPassword || '')))) return res.status(400).json({ error: 'Current password is incorrect' });
+  const np = String(b.newPassword || '');
+  if (np.length < 3 || np.length > 100) return res.status(400).json({ error: 'New password must be at least 3 characters' });
+  u.salt = crypto.randomBytes(16).toString('hex'); u.passHash = await hashPw(np, u.salt);
+  markDirty(); res.json({ ok: true });
+});
 
-app.get('/api/me', route(async (req, res) => {
-  const u = needAuth(req);
-  checkBadges(u);
-  const daily = claimDaily(u);
-  res.json({ user: me(u), dailyAwarded: daily ? DAILY_TIX : 0 });
-}));
+app.post('/api/me/blurb', auth, J, (req, res) => {
+  req.user.blurb = text((req.body || {}).blurb, 300); markDirty(); res.json({ ok: true });
+});
 
-app.post('/api/change-password', jsonSmall, route(async (req, res) => {
-  const u = needAuth(req);
-  if (!rate('chpw:' + u.id, 5, 600000)) fail(429, 'Too many attempts');
-  if (!checkPass(String(req.body.oldPassword || ''), u.pass)) fail(403, 'Current password is incorrect');
-  validatePassword(req.body.newPassword);
-  u.pass = hashPass(req.body.newPassword);
-  const keep = sha(tokenOf(req));
-  Object.keys(db.sessions).forEach((k) => { if (db.sessions[k].userId === u.id && k !== keep) delete db.sessions[k]; });
-  markDirty();
-  res.json({ ok: true });
-}));
+app.post('/api/me/avatar', auth, J, (req, res) => {
+  const u = req.user, b = req.body || {};
+  const owned = new Set(u.inventory);
+  const df = defaultFaceId(); if (df) owned.add(df);
+  const own = (id, type) => {
+    id = Number(id); const a = db.assets[id];
+    return a && a.type === type && owned.has(id) ? id : null;
+  };
+  const colors = {};
+  PARTS.forEach((p) => { const c = b.colors && b.colors[p]; colors[p] = hexOk(c) && COLOR_SET.has(c.toLowerCase()) ? c.toLowerCase() : u.avatar.colors[p]; });
+  const hats = [];
+  (Array.isArray(b.hats) ? b.hats : []).forEach((id) => { const v = own(id, 'hat'); if (v && !hats.includes(v) && hats.length < 3) hats.push(v); });
+  u.avatar = {
+    colors, hats, face: own(b.face, 'face') || df, shirt: own(b.shirt, 'shirt'), pants: own(b.pants, 'pants'),
+    tshirt: own(b.tshirt, 'tshirt'), capDir: b.capDir === 'back' ? 'back' : 'front'
+  };
+  markDirty(); res.json({ avatar: u.avatar, avatarRender: renderAvatar(u) });
+});
 
-/* ---------- Профили / People ---------- */
-app.get('/api/user/:id', route(async (req, res) => {
-  const u = db.users[parseInt(req.params.id, 10)]; if (!u) fail(404, 'User not found');
-  checkBadges(u);
-  res.json({ user: publicUser(u, optAuth(req)) });
-}));
-
-app.get('/api/users', route(async (req, res) => {
-  const q = cleanText(req.query.q, 20).toLowerCase();
+/* ---------- Профили / People / Leaderboard ---------- */
+app.get('/api/user/:id', optAuth, (req, res) => {
+  const u = getUser(req.params.id);
+  if (!u) return res.status(404).json({ error: 'User not found' });
+  refreshBadges(u);
+  res.json(publicProfile(u));
+});
+app.post('/api/user/:id/wall', auth, J, (req, res) => {
+  const t = getUser(req.params.id);
+  if (!t) return res.status(404).json({ error: 'User not found' });
+  if (!rl('wall:' + req.user.id, 6, 60000)) return res.status(429).json({ error: 'Slow down' });
+  const body = line((req.body || {}).text, 200);
+  if (!body) return res.status(400).json({ error: 'Empty comment' });
+  t.wall.push({ from: req.user.id, text: body, time: now() });
+  if (t.wall.length > 100) t.wall.splice(0, t.wall.length - 100);
+  markDirty(); res.json({ ok: true });
+});
+app.get('/api/people', optAuth, (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
   const page = Math.max(1, parseInt(req.query.page, 10) || 1), per = 30;
   let list = Object.values(db.users);
-  if (q) list = list.filter((u) => u.usernameLower.includes(q) || String(u.id) === q);
+  if (q) list = list.filter((u) => u.usernameLower.includes(q) || String(u.id) === q.replace('#', ''));
   list.sort((a, b) => a.id - b.id);
   const total = list.length;
   res.json({
     total, page, per,
     users: list.slice((page - 1) * per, page * per).map((u) => ({
-      id: u.id, username: u.username, joinDate: u.joinDate, nickColor: nickColorOf(u), isCreator: u.role === 'creator',
-      status: statusOf(u).status, kos: u.kos, wos: u.wos
+      id: u.id, username: u.username, creator: u.creator, nickColor: nickColorFor(u), status: statusOf(u).status, joinDate: u.joinDate
     }))
   });
-}));
-
-app.post('/api/blurb', jsonSmall, route(async (req, res) => {
-  const u = needAuth(req); u.blurb = cleanText(req.body.text, 300); markDirty(); res.json({ ok: true });
-}));
-
-app.post('/api/user/:id/wall', jsonSmall, route(async (req, res) => {
-  const author = needAuth(req), target = db.users[parseInt(req.params.id, 10)];
-  if (!target) fail(404, 'User not found');
-  if (!rate('wall:' + author.id, 1, 8000)) fail(429, 'Please wait a few seconds before posting again');
-  const text = cleanText(req.body.text, 200); if (!text) fail(400, 'Empty comment');
-  target.wall.push({ id: db.meta.nextWallId++, from: author.id, text, date: nowIso() });
-  if (target.wall.length > 100) target.wall.shift();
-  markDirty(); res.json({ ok: true });
-}));
-app.delete('/api/user/:id/wall/:wid', route(async (req, res) => {
-  const u = needAuth(req), target = db.users[parseInt(req.params.id, 10)]; if (!target) fail(404, 'User not found');
-  const wid = parseInt(req.params.wid, 10), w = target.wall.find((x) => x.id === wid); if (!w) fail(404, 'Comment not found');
-  if (u.role !== 'creator' && u.id !== target.id && u.id !== w.from) fail(403, 'Not allowed');
-  target.wall = target.wall.filter((x) => x.id !== wid); markDirty(); res.json({ ok: true });
-}));
-
-/* ---------- Каталог / инвентарь / аватар ---------- */
-app.get('/api/catalog', route(async (req, res) => {
-  const viewer = optAuth(req);
-  const type = String(req.query.type || ''), q = cleanText(req.query.q, 40).toLowerCase(), sort = String(req.query.sort || 'new');
-  const page = Math.max(1, parseInt(req.query.page, 10) || 1), per = 24;
-  let list = Object.values(db.items).filter((it) => !it.exclusive && !it.offSale);
-  if (ITEM_TYPES.includes(type)) list = list.filter((it) => it.type === type);
-  if (q) list = list.filter((it) => it.name.toLowerCase().includes(q));
-  if (sort === 'price') list.sort((a, b) => a.price - b.price || b.id - a.id);
-  else if (sort === 'popular') list.sort((a, b) => b.sales - a.sales || b.id - a.id);
-  else list.sort((a, b) => b.id - a.id);
-  const owned = viewer ? new Set(viewer.inventory) : new Set();
-  res.json({
-    total: list.length, page, per,
-    items: list.slice((page - 1) * per, page * per).map((it) => Object.assign(itemView(it), { owned: owned.has(it.id) }))
-  });
-}));
-app.get('/api/item/:id', route(async (req, res) => {
-  const it = db.items[parseInt(req.params.id, 10)]; if (!it) fail(404, 'Item not found');
-  const v = optAuth(req);
-  res.json({ item: Object.assign(itemView(it), { owned: v ? v.inventory.includes(it.id) : false }) });
-}));
-app.post('/api/item/:id/take', jsonSmall, route(async (req, res) => {
-  const u = needAuth(req), it = db.items[parseInt(req.params.id, 10)];
-  if (!it) fail(404, 'Item not found');
-  if (it.exclusive || it.offSale) fail(403, 'This item is not for sale');
-  if (u.inventory.includes(it.id)) fail(409, 'You already own this item');
-  if (u.tix < it.price) fail(402, 'Not enough Tix');
-  if (it.price > 0) {
-    addTix(u, -it.price);
-    const c = db.users[it.creatorId]; if (c && c.id !== u.id) addTix(c, it.price);
-  }
-  addInventory(u, it.id); it.sales++; markDirty();
-  res.json({ ok: true, tix: u.tix, item: itemView(it) });
-}));
-app.get('/api/inventory', route(async (req, res) => {
-  const u = needAuth(req), type = String(req.query.type || '');
-  let list = u.inventory.map((id) => db.items[id]).filter(Boolean);
-  if (ITEM_TYPES.includes(type)) list = list.filter((it) => it.type === type);
-  res.json({ items: list.map(itemView) });
-}));
-app.post('/api/avatar', jsonSmall, route(async (req, res) => {
-  const u = needAuth(req), b = req.body || {}, inv = new Set(u.inventory);
-  const a = u.avatar;
-  if (b.colors && typeof b.colors === 'object') {
-    BODY_PARTS.forEach((p) => { if (b.colors[p] !== undefined) { if (!PALETTE_HEX.has(String(b.colors[p]).toLowerCase())) fail(400, 'Invalid color'); a.colors[p] = String(b.colors[p]).toLowerCase(); } });
-  }
-  const own = (id, type) => {
-    if (id === null || id === undefined || id === '') return null;
-    id = parseInt(id, 10);
-    const it = db.items[id];
-    if (!it || it.type !== type || !inv.has(id)) fail(403, 'You do not own that item');
-    return id;
-  };
-  if (b.hats !== undefined) {
-    if (!Array.isArray(b.hats) || b.hats.length > 3) fail(400, 'You can wear up to 3 hats');
-    const ids = b.hats.map((h) => own(h, 'hat')); a.hats = Array.from(new Set(ids));
-  }
-  if (b.face !== undefined) { const f = own(b.face, 'face'); if (f) a.face = f; }
-  if (b.shirt !== undefined) a.shirt = own(b.shirt, 'shirt');
-  if (b.pants !== undefined) a.pants = own(b.pants, 'pants');
-  if (b.tshirt !== undefined) a.tshirt = own(b.tshirt, 'tshirt');
-  markDirty();
-  res.json({ ok: true, avatar: a, look: lookOf(u) });
-}));
-
-/* ---------- Загрузка файлов ---------- */
-app.post('/api/upload', jsonUpload, route(async (req, res) => {
-  const u = needAuth(req);
-  if (!rate('upl:' + u.id, 20, 3600000)) fail(429, 'Upload limit reached (20 per hour)');
-  const owned = Object.values(db.items).filter((it) => it.creatorId === u.id && it.assetId).length;
-  if (owned >= 200 && u.role !== 'creator') fail(403, 'Upload limit reached');
-  const it = createUploadedItem(u, req.body || {});
-  res.json({ ok: true, item: itemView(it) });
-}));
-app.get('/asset/:id', (req, res) => {
-  const a = db.assets[parseInt(req.params.id, 10)];
-  if (!a) return res.status(404).end();
-  res.setHeader('Content-Type', a.mime);
-  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-  res.end(Buffer.from(a.data, 'base64'));
+});
+app.get('/api/leaderboard', (req, res) => {
+  res.json(Object.values(db.users).filter((u) => u.stats.arenaKos > 0 || u.stats.kos > 0)
+    .sort((a, b) => b.stats.arenaKos - a.stats.arenaKos || b.stats.kos - a.stats.kos).slice(0, 20)
+    .map((u) => ({ id: u.id, username: u.username, nickColor: nickColorFor(u), kos: u.stats.kos, arenaKos: u.stats.arenaKos, wos: u.stats.wos })));
 });
 
-/* ---------- Плейсы ---------- */
-function placeView(p, full) {
-  const c = db.users[p.creatorId], room = rooms.get(p.id);
-  const v = {
-    id: p.id, name: p.name, desc: p.desc, creatorId: p.creatorId, creatorName: c ? c.username : '?', creatorColor: c ? nickColorOf(c) : '#fff',
-    official: !!p.official, builtin: p.builtin || null, visits: p.visits, online: room ? room.players.size : 0, created: p.created
-  };
-  if (full) v.data = p.data;
-  return v;
+/* ---------- Каталог ---------- */
+app.get('/api/catalog', optAuth, (req, res) => {
+  const type = String(req.query.type || ''), q = String(req.query.q || '').trim().toLowerCase();
+  const sort = String(req.query.sort || 'new');
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1), per = 24;
+  let list = Object.values(db.assets).filter((a) => !a.offsale);
+  if (ASSET_TYPES.includes(type)) list = list.filter((a) => a.type === type);
+  if (q) list = list.filter((a) => a.name.toLowerCase().includes(q));
+  if (req.query.creator) list = list.filter((a) => String(a.creatorId) === String(req.query.creator));
+  if (sort === 'price') list.sort((a, b) => a.price - b.price || b.id - a.id);
+  else if (sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
+  else list.sort((a, b) => b.id - a.id);
+  const own = req.user ? new Set(req.user.inventory) : new Set();
+  res.json({
+    total: list.length, page, per,
+    items: list.slice((page - 1) * per, page * per).map((a) => Object.assign(assetSummary(a), { owned: own.has(a.id) }))
+  });
+});
+app.get('/api/asset/:id', optAuth, (req, res) => {
+  const a = db.assets[req.params.id];
+  if (!a || (a.offsale && !(req.user && (req.user.creator || req.user.inventory.includes(a.id))))) return res.status(404).json({ error: 'Not found' });
+  res.json(Object.assign(assetSummary(a), { owned: !!(req.user && req.user.inventory.includes(a.id)) }));
+});
+app.get('/asset/:id/file', (req, res) => {
+  const f = db.files[req.params.id];
+  if (!f) return res.status(404).end();
+  res.setHeader('Content-Type', f.mime);
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.setHeader('Content-Disposition', 'inline');
+  res.end(Buffer.from(f.b64, 'base64'));
+});
+app.post('/api/catalog/take', auth, J, (req, res) => {
+  const u = req.user, a = db.assets[(req.body || {}).assetId];
+  if (!a || a.offsale) return res.status(404).json({ error: 'Item not available' });
+  if (u.inventory.includes(a.id)) return res.status(400).json({ error: 'You already own this item' });
+  if (u.tix < a.price) return res.status(400).json({ error: 'Not enough Tix' });
+  u.tix -= a.price; u.inventory.push(a.id); markDirty();
+  res.json({ ok: true, tix: u.tix, item: assetSummary(a) });
+});
+
+function handleUpload(req, res, asAdmin) {
+  const u = req.user, b = req.body || {};
+  const type = String(b.type || '');
+  if (!['hat', 'face', 'shirt', 'pants', 'tshirt'].includes(type)) return res.status(400).json({ error: 'Invalid asset type' });
+  if (!asAdmin) {
+    if (!rl('upload:' + u.id, 20, 86400000)) return res.status(429).json({ error: 'Daily upload limit reached' });
+  }
+  let buf;
+  try { buf = Buffer.from(String(b.data || ''), 'base64'); } catch (e) { return res.status(400).json({ error: 'Bad file data' }); }
+  if (!buf.length) return res.status(400).json({ error: 'Empty file' });
+  if (db.meta.bytes + buf.length > MAX_DB_BYTES) return res.status(507).json({ error: 'Server storage is full' });
+  let info, config = null;
+  if (type === 'hat') {
+    if (buf.length > 3 * 1024 * 1024) return res.status(400).json({ error: 'Model too large (max 3 MB)' });
+    info = sniffModel(buf, b.fileName);
+    if (!info) return res.status(400).json({ error: 'Hat must be a valid .obj or .glb file' });
+    config = sanitizeHatConfig(b.config);
+  } else {
+    if (buf.length > 1024 * 1024) return res.status(400).json({ error: 'Image too large (max 1 MB)' });
+    info = sniffImage(buf);
+    if (!info) return res.status(400).json({ error: 'Image must be a valid .png or .jpg file' });
+    if (info.w > 2048 || info.h > 2048) return res.status(400).json({ error: 'Image is too big (max 2048x2048)' });
+  }
+  const creatorId = asAdmin ? ((findUser(b.asAccount) || u).id) : u.id;
+  const a = createAsset({
+    type, name: b.name, desc: b.desc, creatorId, price: asAdmin ? b.price : Math.min(clampNum(b.price, 0, 100, 0), 100),
+    fileType: info.ext, mime: info.mime, buf, config, offsale: asAdmin ? !!b.offsale : false
+  });
+  const owner = getUser(creatorId); if (owner && !owner.inventory.includes(a.id)) owner.inventory.push(a.id);
+  res.json({ ok: true, item: assetSummary(a) });
 }
-app.get('/api/places', route(async (req, res) => {
-  const list = Object.values(db.places).sort((a, b) => (b.official - a.official) || (placeOnline(b) - placeOnline(a)) || b.id - a.id);
-  res.json({ places: list.map((p) => placeView(p, false)) });
-}));
-function placeOnline(p) { const r = rooms.get(p.id); return r ? r.players.size : 0; }
-app.get('/api/place/:id', route(async (req, res) => {
-  const p = db.places[parseInt(req.params.id, 10)]; if (!p) fail(404, 'Place not found');
-  res.json({ place: placeView(p, true) });
-}));
-app.post('/api/places', jsonPlace, route(async (req, res) => {
-  const u = needAuth(req);
-  if (!rate('place:' + u.id, 10, 3600000)) fail(429, 'Publishing too fast');
-  const name = cleanText(req.body.name, 50); if (name.length < 3) fail(400, 'Place name must be 3-50 characters');
-  if (Object.values(db.places).filter((p) => p.creatorId === u.id).length >= 50 && u.role !== 'creator') fail(403, 'Place limit reached');
-  const p = {
-    id: db.meta.nextPlaceId++, name, desc: cleanText(req.body.desc, 500), creatorId: u.id, official: false,
-    builtin: null, data: sanitizePlaceData(req.body.data), visits: 0, created: nowIso()
+app.post('/api/upload', auth, JBIG, (req, res) => handleUpload(req, res, false));
+
+/* ---------- Места (Games / Studio) ---------- */
+function placeSummary(p) {
+  const c = getUser(p.creatorId), room = rooms.get(p.id);
+  return {
+    id: p.id, name: p.name, desc: p.desc, creatorId: p.creatorId, creatorName: c ? c.username : '?',
+    visits: p.visits || 0, online: room ? room.players.size : 0, official: !!p.official, created: p.created,
+    updated: p.updated || p.created
   };
-  db.places[p.id] = p; markDirty();
-  res.json({ ok: true, place: placeView(p, false) });
-}));
-app.put('/api/place/:id', jsonPlace, route(async (req, res) => {
-  const u = needAuth(req), p = db.places[parseInt(req.params.id, 10)]; if (!p) fail(404, 'Place not found');
-  if (p.official) fail(403, 'Official places cannot be changed');
-  if (p.creatorId !== u.id && u.role !== 'creator') fail(403, 'Not your place');
-  if (req.body.name) { const n = cleanText(req.body.name, 50); if (n.length >= 3) p.name = n; }
-  if (req.body.desc !== undefined) p.desc = cleanText(req.body.desc, 500);
-  if (req.body.data) p.data = sanitizePlaceData(req.body.data);
-  markDirty(); res.json({ ok: true, place: placeView(p, false) });
-}));
-app.delete('/api/place/:id', route(async (req, res) => {
-  const u = needAuth(req), p = db.places[parseInt(req.params.id, 10)]; if (!p) fail(404, 'Place not found');
-  if (p.official) fail(403, 'Official places cannot be deleted');
-  if (p.creatorId !== u.id && u.role !== 'creator') fail(403, 'Not your place');
-  delete db.places[p.id];
-  const r = rooms.get(p.id); if (r) closeRoom(r, 'This place was deleted');
-  markDirty(); res.json({ ok: true });
-}));
-app.get('/api/my-places', route(async (req, res) => {
-  const u = needAuth(req);
-  res.json({ places: Object.values(db.places).filter((p) => p.creatorId === u.id && !p.official).map((p) => placeView(p, false)) });
-}));
+}
+app.get('/api/places', (req, res) => {
+  const list = Object.values(db.places).map(placeSummary);
+  list.sort((a, b) => (b.official - a.official) || b.online - a.online || b.visits - a.visits);
+  res.json(list);
+});
+app.get('/api/places/:id', (req, res) => {
+  const p = db.places[req.params.id];
+  if (!p) return res.status(404).json({ error: 'Place not found' });
+  res.json(placeSummary(p));
+});
+app.get('/api/places/:id/map', auth, (req, res) => {
+  const p = db.places[req.params.id];
+  if (!p || p.builtinMap) return res.status(404).json({ error: 'No editable map' });
+  if (p.creatorId !== req.user.id && !req.user.creator) return res.status(403).json({ error: 'Not your place' });
+  res.json({ id: p.id, name: p.name, desc: p.desc, map: p.map });
+});
+app.get('/api/myplaces', auth, (req, res) => {
+  res.json(Object.values(db.places).filter((p) => p.creatorId === req.user.id && !p.builtinMap).map(placeSummary));
+});
+app.post('/api/places', auth, JMED, (req, res) => {
+  const u = req.user, b = req.body || {};
+  if (!rl('publish:' + u.id, 20, 3600000)) return res.status(429).json({ error: 'Slow down' });
+  const clean = sanitizeMap(b.map);
+  if (!clean) return res.status(400).json({ error: 'Invalid or too large map' });
+  const name = line(b.name, 60);
+  if (!name) return res.status(400).json({ error: 'Place name is required' });
+  let p = b.id ? db.places[b.id] : null;
+  if (p) {
+    if (p.builtinMap || (p.creatorId !== u.id && !u.creator)) return res.status(403).json({ error: 'You cannot edit this place' });
+  } else {
+    const mine = Object.values(db.places).filter((x) => x.creatorId === u.id).length;
+    if (mine >= 10 && !u.creator) return res.status(400).json({ error: 'Place limit reached (10)' });
+    p = { id: db.meta.nextPlaceId++, creatorId: u.id, created: now(), visits: 0, builtinMap: null, official: false };
+    db.places[p.id] = p;
+  }
+  p.name = name; p.desc = text(b.desc, 500); p.map = clean.map; p.spawns = clean.spawns; p.voidY = clean.voidY; p.updated = now();
+  markDirty(); res.json({ ok: true, place: placeSummary(p) });
+});
+app.delete('/api/places/:id', auth, (req, res) => {
+  const p = db.places[req.params.id];
+  if (!p || p.id === ARENA_ID) return res.status(404).json({ error: 'Not found' });
+  if (p.creatorId !== req.user.id && !req.user.creator) return res.status(403).json({ error: 'Not your place' });
+  delete db.places[p.id]; markDirty(); res.json({ ok: true });
+});
 
-/* ---------- Форум ---------- */
-app.get('/api/forum', route(async (req, res) => {
-  const list = Object.values(db.posts).sort((a, b) => (b.lastDate > a.lastDate ? 1 : -1)).slice(0, 60);
+/* ---------- Forum ---------- */
+app.get('/api/forum', (req, res) => {
+  res.json(db.posts.slice(0, 100).map((p) => {
+    const a = getUser(p.authorId);
+    return { id: p.id, title: p.title, authorId: p.authorId, author: a ? a.username : '?', color: a ? nickColorFor(a) : '#000', time: p.time, replies: p.replies.length, last: p.last };
+  }));
+});
+app.get('/api/forum/:id', (req, res) => {
+  const p = db.posts.find((x) => x.id === Number(req.params.id));
+  if (!p) return res.status(404).json({ error: 'Thread not found' });
+  const nm = (id) => { const a = getUser(id); return { author: a ? a.username : '?', color: a ? nickColorFor(a) : '#000' }; };
   res.json({
-    posts: list.map((p) => {
-      const a = db.users[p.authorId];
-      return { id: p.id, title: p.title, authorId: p.authorId, authorName: a ? a.username : '?', authorColor: a ? nickColorOf(a) : '#000', date: p.date, lastDate: p.lastDate, replies: p.replies.length };
-    })
+    id: p.id, title: p.title, authorId: p.authorId, time: p.time, body: p.body, ...nm(p.authorId),
+    replies: p.replies.map((r) => Object.assign({ authorId: r.authorId, body: r.body, time: r.time }, nm(r.authorId)))
   });
-}));
-app.get('/api/forum/:id', route(async (req, res) => {
-  const p = db.posts[parseInt(req.params.id, 10)]; if (!p) fail(404, 'Post not found');
-  const au = (id) => { const a = db.users[id]; return { name: a ? a.username : '?', color: a ? nickColorOf(a) : '#000' }; };
-  res.json({
-    post: {
-      id: p.id, title: p.title, body: p.body, date: p.date, authorId: p.authorId, author: au(p.authorId),
-      replies: p.replies.map((r) => ({ id: r.id, body: r.body, date: r.date, authorId: r.authorId, author: au(r.authorId) }))
-    }
-  });
-}));
-app.post('/api/forum', jsonSmall, route(async (req, res) => {
-  const u = needAuth(req);
-  if (!rate('post:' + u.id, 1, 30000)) fail(429, 'Please wait before posting again');
-  const title = cleanText(req.body.title, 80), body = cleanText(req.body.body, 2000);
-  if (title.length < 3 || !body) fail(400, 'Title (3+ chars) and text are required');
-  const p = { id: db.meta.nextPostId++, title, body, authorId: u.id, date: nowIso(), lastDate: nowIso(), replies: [] };
-  db.posts[p.id] = p; markDirty(); res.json({ ok: true, id: p.id });
-}));
-app.post('/api/forum/:id/reply', jsonSmall, route(async (req, res) => {
-  const u = needAuth(req), p = db.posts[parseInt(req.params.id, 10)]; if (!p) fail(404, 'Post not found');
-  if (!rate('reply:' + u.id, 1, 10000)) fail(429, 'Please wait before replying again');
-  const body = cleanText(req.body.body, 800); if (!body) fail(400, 'Empty reply');
-  if (p.replies.length >= 500) fail(403, 'Thread is full');
-  p.replies.push({ id: p.replies.length + 1, body, authorId: u.id, date: nowIso() }); p.lastDate = nowIso();
+});
+app.post('/api/forum', auth, J, (req, res) => {
+  if (!rl('forum:' + req.user.id, 3, 60000)) return res.status(429).json({ error: 'Slow down' });
+  const b = req.body || {}, title = line(b.title, 80), body = text(b.body, 2000);
+  if (!title || !body) return res.status(400).json({ error: 'Title and message are required' });
+  const p = { id: db.meta.nextPostId++, authorId: req.user.id, title, body, time: now(), last: now(), replies: [] };
+  db.posts.unshift(p);
+  if (db.posts.length > 500) db.posts.length = 500;
+  markDirty(); res.json({ ok: true, id: p.id });
+});
+app.post('/api/forum/:id/reply', auth, J, (req, res) => {
+  const p = db.posts.find((x) => x.id === Number(req.params.id));
+  if (!p) return res.status(404).json({ error: 'Thread not found' });
+  if (!rl('freply:' + req.user.id, 6, 60000)) return res.status(429).json({ error: 'Slow down' });
+  const body = text((req.body || {}).body, 1500);
+  if (!body) return res.status(400).json({ error: 'Empty reply' });
+  if (p.replies.length >= 300) return res.status(400).json({ error: 'Thread is full' });
+  p.replies.push({ authorId: req.user.id, body, time: now() }); p.last = now();
+  db.posts.sort((a, b) => b.last - a.last);
   markDirty(); res.json({ ok: true });
-}));
-app.delete('/api/forum/:id', route(async (req, res) => {
-  const u = needAuth(req), p = db.posts[parseInt(req.params.id, 10)]; if (!p) fail(404, 'Post not found');
-  if (u.role !== 'creator' && u.id !== p.authorId) fail(403, 'Not allowed');
-  delete db.posts[p.id]; markDirty(); res.json({ ok: true });
-}));
+});
+app.delete('/api/forum/:id', adminOnly, (req, res) => {
+  db.posts = db.posts.filter((x) => x.id !== Number(req.params.id)); markDirty(); res.json({ ok: true });
+});
 
-/* ---------- Админ-панель (только Builderman) ---------- */
-app.get('/api/admin/users', route(async (req, res) => {
-  needCreator(req);
-  res.json({ users: Object.values(db.users).map((u) => ({ id: u.id, username: u.username, tix: u.tix, role: u.role, joinDate: u.joinDate, kos: u.kos, refs: u.refs.length, badges: u.badges.map((b) => b.id) })) });
-}));
-app.post('/api/admin/give-tix', jsonSmall, route(async (req, res) => {
-  needCreator(req);
-  const t = findUserByNameOrId(req.body.target); if (!t) fail(404, 'User not found');
-  const n = Math.floor(clampNum(req.body.amount, -1e9, 1e9, 0)); if (!n) fail(400, 'Amount required');
-  addTix(t, n); res.json({ ok: true, user: t.username, tix: t.tix });
-}));
-app.post('/api/admin/give-item', jsonSmall, route(async (req, res) => {
-  needCreator(req);
-  const t = findUserByNameOrId(req.body.target); if (!t) fail(404, 'User not found');
-  const it = db.items[parseInt(req.body.itemId, 10)]; if (!it) fail(404, 'Item not found');
-  addInventory(t, it.id); markDirty(); notifyUser(t.id, 'tix', t.tix);
-  res.json({ ok: true, user: t.username, item: it.name });
-}));
-app.post('/api/admin/give-badge', jsonSmall, route(async (req, res) => {
-  needCreator(req);
-  const t = findUserByNameOrId(req.body.target); if (!t) fail(404, 'User not found');
-  const id = String(req.body.badgeId || ''); if (!BADGES[id]) fail(404, 'Unknown badge');
-  grantBadge(t, id); res.json({ ok: true, user: t.username, badge: BADGES[id].name });
-}));
-app.post('/api/admin/simulate-veteran', jsonSmall, route(async (req, res) => {
-  needCreator(req);
-  const t = findUserByNameOrId(req.body.target); if (!t) fail(404, 'User not found');
-  t.vetSim = req.body.reset ? 0 : (t.vetSim || 0) + 365;
-  if (req.body.reset) t.badges = t.badges.filter((b) => b.id !== 'veteran' || t.role === 'creator' || t.role === 'official');
-  checkBadges(t); markDirty();
-  res.json({ ok: true, user: t.username, ageDays: Math.floor(accountAgeDays(t)) });
-}));
-app.post('/api/admin/publish', jsonUpload, route(async (req, res) => {
-  const a = needCreator(req);
-  const asId = parseInt(req.body.asUser, 10) === 2 ? 2 : 1;
-  const it = createUploadedItem(a, req.body || {}, asId, !!req.body.exclusive);
-  if (req.body.giveToAll) Object.values(db.users).forEach((u) => addInventory(u, it.id));
-  res.json({ ok: true, item: itemView(it) });
-}));
-app.delete('/api/admin/item/:id', route(async (req, res) => {
-  needCreator(req);
-  const it = db.items[parseInt(req.params.id, 10)]; if (!it) fail(404, 'Item not found');
-  if (it.builtin) fail(403, 'Built-in items cannot be deleted; they can be taken off sale');
-  delete db.items[it.id];
-  if (it.assetId) delete db.assets[it.assetId];
+/* ---------- Админ-панель (только Builderman / creator) ---------- */
+app.get('/api/admin/users', adminOnly, (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  let list = Object.values(db.users);
+  if (q) list = list.filter((u) => u.usernameLower.includes(q) || String(u.id) === q.replace('#', ''));
+  res.json(list.slice(0, 100).map((u) => ({
+    id: u.id, username: u.username, tix: u.tix, creator: u.creator, joinDate: u.joinDate, days: accountAgeDays(u),
+    referrals: u.referrals.length, badges: u.badges.map((b) => b.key)
+  })));
+});
+app.post('/api/admin/give-tix', adminOnly, J, (req, res) => {
+  const b = req.body || {}, t = findUser(b.target);
+  if (!t) return res.status(404).json({ error: 'User not found' });
+  const amt = Math.floor(clampNum(b.amount, -1e9, 1e9, 0));
+  t.tix = Math.max(0, Math.min(2e9, t.tix + amt));
+  t.notices.push({ text: 'An administrator gave you ' + amt + ' Tix.', time: now() });
+  markDirty(); res.json({ ok: true, user: t.username, tix: t.tix });
+  const o = onlineUsers.get(t.id); if (o) io.to(o.socketId).emit('tixAward', { amount: amt, reason: 'ADMIN' });
+});
+app.post('/api/admin/give-item', adminOnly, J, (req, res) => {
+  const b = req.body || {}, t = findUser(b.target), a = db.assets[b.assetId];
+  if (!t || !a) return res.status(404).json({ error: 'User or item not found' });
+  giveItem(t, a.id);
+  t.notices.push({ text: 'You received "' + a.name + '" from an administrator.', time: now() });
+  markDirty(); res.json({ ok: true });
+});
+app.post('/api/admin/give-badge', adminOnly, J, (req, res) => {
+  const b = req.body || {}, t = findUser(b.target);
+  if (!t || !BADGES[b.badge]) return res.status(404).json({ error: 'User or badge not found' });
+  awardBadge(t, b.badge); res.json({ ok: true });
+});
+app.post('/api/admin/simulate-veteran', adminOnly, J, (req, res) => {
+  const b = req.body || {}, t = findUser(b.target);
+  if (!t) return res.status(404).json({ error: 'User not found' });
+  t.vetOffsetDays = Math.floor(clampNum(b.days, 0, 5000, 365));
+  const got = refreshBadges(t); markDirty();
+  res.json({ ok: true, days: accountAgeDays(t), awarded: got });
+});
+app.post('/api/admin/publish', adminOnly, JBIG, (req, res) => handleUpload(req, res, true));
+app.get('/api/admin/assets', adminOnly, (req, res) => {
+  res.json(Object.values(db.assets).sort((a, b) => b.id - a.id).slice(0, 300).map(assetSummary));
+});
+app.delete('/api/admin/asset/:id', adminOnly, (req, res) => {
+  const a = db.assets[req.params.id];
+  if (!a) return res.status(404).json({ error: 'Not found' });
+  if (a.builtin) return res.status(400).json({ error: 'Built-in items cannot be deleted (use offsale)' });
+  if (db.files[a.id]) { db.meta.bytes -= Math.floor(db.files[a.id].b64.length * 0.75); delete db.files[a.id]; }
+  delete db.assets[a.id];
   Object.values(db.users).forEach((u) => {
-    u.inventory = u.inventory.filter((i) => i !== it.id);
-    u.avatar.hats = (u.avatar.hats || []).filter((i) => i !== it.id);
-    ['face', 'shirt', 'pants', 'tshirt'].forEach((k) => { if (u.avatar[k] === it.id) u.avatar[k] = k === 'face' ? (findBuiltin('face', 'default') || {}).id || null : null; });
+    u.inventory = u.inventory.filter((i) => i !== a.id);
+    const av = u.avatar;
+    av.hats = av.hats.filter((i) => i !== a.id);
+    ['face', 'shirt', 'pants', 'tshirt'].forEach((k) => { if (av[k] === a.id) av[k] = k === 'face' ? defaultFaceId() : null; });
   });
   markDirty(); res.json({ ok: true });
-}));
-app.post('/api/admin/item/:id/offsale', jsonSmall, route(async (req, res) => {
-  needCreator(req);
-  const it = db.items[parseInt(req.params.id, 10)]; if (!it) fail(404, 'Item not found');
-  it.offSale = !!req.body.offSale; markDirty(); res.json({ ok: true, offSale: it.offSale });
-}));
-app.get('/api/admin/backup', route(async (req, res) => {
-  needCreator(req);
-  const copy = Object.assign({}, db, { sessions: {} });
-  const d = new Date().toISOString().slice(0, 10);
-  res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Content-Disposition', 'attachment; filename="oldblox-backup-' + d + '.json"');
-  res.send(JSON.stringify(copy));
-}));
-app.post('/api/admin/restore', jsonRestore, route(async (req, res) => {
-  const admin = needCreator(req);
-  const b = req.body;
-  if (!b || typeof b !== 'object' || !b.meta || !b.users || !b.items || !b.places) fail(400, 'This is not an OLDBLOX backup file');
-  if (!b.users[1] || b.users[1].role !== 'creator') fail(400, 'Backup must contain the Creator account (ID #1)');
-  const keepToken = sha(tokenOf(req));
-  b.sessions = {};
-  db = b; ensureSeeds();
-  db.sessions[keepToken] = { userId: admin.id, created: Date.now() };
-  rooms.forEach((r) => closeRoom(r, 'The database was restored by the Creator'));
+});
+app.get('/api/admin/backup', adminOnly, (req, res) => {
   saveNow();
-  res.json({ ok: true, users: Object.keys(db.users).length, items: Object.keys(db.items).length, places: Object.keys(db.places).length });
-}));
-
-app.get('/api/stats', route(async (req, res) => {
-  let inGame = 0; rooms.forEach((r) => { inGame += r.players.size; });
-  res.json({ users: Object.keys(db.users).length, online: userSockets.size, inGame, places: Object.keys(db.places).length });
-}));
-
-app.get('/health', (req, res) => res.send('ok'));
-app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Disposition', 'attachment; filename="oldblox-backup-' + todayKey() + '.json"');
+  res.end(JSON.stringify(db));
+});
+app.post('/api/admin/restore', adminOnly, JHUGE, async (req, res) => {
+  try {
+    const nd = req.body;
+    if (!nd || typeof nd !== 'object' || !nd.users || !nd.users['1'] || !nd.meta || !nd.assets) {
+      return res.status(400).json({ error: 'Invalid backup file' });
+    }
+    const keepSessions = db.sessions;
+    db = nd; normalizeDb();
+    db.sessions = Object.assign({}, db.sessions, keepSessions);
+    await seed(); saveNow();
+    res.json({ ok: true, users: Object.keys(db.users).length, assets: Object.keys(db.assets).length, places: Object.keys(db.places).length });
+  } catch (e) { console.error(e); res.status(500).json({ error: 'Restore failed' }); }
+});
 
 /* ---------- Статика + SPA ---------- */
 app.use(express.static(path.join(__dirname, 'public')));
-app.get('*', (req, res, next) => {
-  if (req.path.startsWith('/socket.io') || req.path.startsWith('/asset/')) return next();
-  res.sendFile(path.join(__dirname, 'public', 'index.html'), (err) => { if (err) res.status(404).send('Not found'); });
-});
-app.use((err, req, res, next) => { // ошибки парсинга JSON и т.п.
-  if (res.headersSent) return next(err);
-  const status = err.status || 400;
-  res.status(status).json({ error: status === 413 ? 'Request is too large' : 'Bad request' });
-});
+app.get(/^\/(?!api|asset|socket\.io).*/, (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
-/* ===================================================================
-   МУЛЬТИПЛЕЕР: комнаты по плейсам
-=================================================================== */
-const rooms = new Map();        // placeId -> room
-const roomOfUser = new Map();   // userId -> { placeId, sid }
-const roomName = (id) => 'place:' + id;
+/* =====================================================================
+   МУЛЬТИПЛЕЕР: КОМНАТЫ ПО ПЛЕЙСАМ
+===================================================================== */
+const MAX_HP = 100;
+const RESPAWN_MS = 5000;
+const WALL_LIFETIME_MS = 12000;
+const MAX_PLAYERS = 24;
+const DAMAGE = { swing: 25, lunge: 45 };
+const RANGE = { swing: 8, lunge: 10 };
+const CD = { swing: 350, lunge: 900, wall: 1200, cola: 3000, chat: 400 };
+const PROJ = {
+  ball: { dmg: 20, cd: 700, life: 8000 },
+  paint: { dmg: 15, cd: 350, life: 5000 },
+  rocket: { dmg: 50, cd: 3000, life: 8000, radius: 12 }
+};
+const rooms = new Map(); // placeId -> room
 
-function getRoom(placeId) {
-  let r = rooms.get(placeId);
-  if (!r) { r = { id: placeId, players: new Map(), walls: new Map(), projs: new Map(), wallSeq: 1, projSeq: 1 }; rooms.set(placeId, r); }
+function getRoom(place) {
+  let r = rooms.get(place.id);
+  if (!r) {
+    r = { id: place.id, players: new Map(), walls: new Map(), projs: new Map(), seq: 1, wallSeq: 1 };
+    rooms.set(place.id, r);
+  }
   return r;
 }
-function emitRoom(room, ev, data) { io.to(roomName(room.id)).emit(ev, data); }
-function pubPlayer(p) {
-  return {
-    id: p.sid, userId: p.userId, name: p.name, nickColor: p.nickColor, isCreator: p.isCreator, look: p.look,
-    pos: p.pos, rot: p.rot, anim: p.anim, hold: p.hold, hp: p.hp, dead: p.dead
-  };
-}
-function sendLeaderboard(room) {
-  const list = [...room.players.values()].map((p) => {
-    const u = db.users[p.userId];
-    return { id: p.sid, userId: p.userId, name: p.name, nickColor: p.nickColor, tix: u ? u.tix : 0, kos: u ? u.kos : 0, wos: u ? u.wos : 0 };
-  }).sort((a, b) => b.kos - a.kos || b.tix - a.tix);
-  emitRoom(room, 'leaderboard', list);
-}
-function cooldownOk(p, key, ms) {
-  const t = Date.now(); if (t - (p.cd[key] || 0) < ms) return false; p.cd[key] = t; return true;
-}
+const roomName = (room) => 'p' + room.id;
+const emitRoom = (room, ev, data) => io.to(roomName(room)).emit(ev, data);
 const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
-function closeRoom(room, reason) {
-  room.players.forEach((p) => {
-    clearTimeout(p.respawnTimer);
-    const s = io.sockets.sockets.get(p.sid);
-    if (s) { s.emit('kicked', { reason }); s.leave(roomName(room.id)); s.data.room = null; s.data.player = null; }
-    roomOfUser.delete(p.userId);
-  });
-  room.walls.forEach((w) => clearTimeout(w.timer));
-  room.players.clear(); room.walls.clear(); room.projs.clear();
-  rooms.delete(room.id);
+function publicPlayer(p) {
+  return {
+    id: p.id, uid: p.uid, name: p.name, nickColor: p.nickColor, creator: p.creator, avatar: p.avatar,
+    pos: p.pos, rot: p.rot, anim: p.anim, hold: p.hold, hp: p.hp, dead: p.dead, tix: p.user.tix, kos: p.kos, wos: p.wos
+  };
+}
+function leaderboard(room) {
+  return [...room.players.values()]
+    .map((p) => ({ id: p.id, uid: p.uid, name: p.name, nickColor: p.nickColor, tix: p.user.tix, kos: p.kos, wos: p.wos }))
+    .sort((a, b) => b.kos - a.kos || b.tix - a.tix);
+}
+const sendBoard = (room) => emitRoom(room, 'leaderboard', leaderboard(room));
+
+function cooldownOk(p, key, ms) {
+  const t = now(); if (t - (p.cd[key] || 0) < ms) return false;
+  p.cd[key] = t; return true;
 }
 
-function leaveRoom(socket) {
-  const room = socket.data.room, p = socket.data.player;
-  if (!room || !p) return;
-  clearTimeout(p.respawnTimer);
-  room.players.delete(p.sid);
-  const ru = roomOfUser.get(p.userId); if (ru && ru.sid === p.sid) roomOfUser.delete(p.userId);
-  socket.leave(roomName(room.id));
-  socket.data.room = null; socket.data.player = null;
-  emitRoom(room, 'playerLeft', { id: p.sid });
-  if (!room.players.size) { room.walls.forEach((w) => clearTimeout(w.timer)); rooms.delete(room.id); }
-  else sendLeaderboard(room);
+function awardKo(room, killer, victim) {
+  killer.kos += 1;
+  const u = killer.user;
+  u.stats.kos += 1; u.tix += 5;
+  io.to(killer.id).emit('tixAward', { amount: 5, reason: 'KO' });
+  if (room.id === ARENA_ID) {
+    u.stats.arenaKos += 1;
+    for (const [key, need] of COMBAT) {
+      if (u.stats.arenaKos >= need && awardBadge(u, key)) io.to(killer.id).emit('badge', { key, name: BADGES[key].name });
+    }
+  }
+  markDirty();
 }
 
 function killPlayer(room, victim, killer) {
   if (victim.dead) return;
-  victim.dead = true; victim.hp = 0;
-  const vu = db.users[victim.userId]; if (vu) vu.wos += 1;
+  victim.dead = true; victim.hp = 0; victim.wos += 1; victim.user.stats.wos += 1;
   let killerId = null;
-  if (killer && killer.sid !== victim.sid) {
-    killerId = killer.sid;
-    const ku = db.users[killer.userId];
-    if (ku) {
-      ku.kos += 1;
-      if (room.id === ARENA_PLACE_ID) ku.kosArena += 1;
-      addTix(ku, KO_TIX);
-      io.to(killer.sid).emit('tixAward', { amount: KO_TIX, reason: 'KO' });
-      checkBadges(ku);
-    }
-  }
+  if (killer && killer.id !== victim.id && room.players.has(killer.id)) { awardKo(room, killer, victim); killerId = killer.id; }
   markDirty();
-  emitRoom(room, 'playerDied', { id: victim.sid, killerId });
-  sendLeaderboard(room);
-  victim.respawnTimer = setTimeout(() => respawnPlayer(room, victim.sid), RESPAWN_MS);
+  emitRoom(room, 'playerDied', { id: victim.id, killerId });
+  sendBoard(room);
+  victim.respawnTimer = setTimeout(() => respawn(room, victim.id), RESPAWN_MS);
 }
-function respawnPlayer(room, sid) {
-  const p = room.players.get(sid); if (!p) return;
+function respawn(room, id) {
+  const p = room.players.get(id); if (!p) return;
   const sp = room.spawns[Math.floor(Math.random() * room.spawns.length)];
-  p.dead = false; p.hp = MAX_HP; p.pos = [sp[0], sp[1], sp[2]]; p.respawnTimer = null;
-  emitRoom(room, 'respawn', { id: p.sid, pos: p.pos, hp: p.hp });
+  p.dead = false; p.hp = MAX_HP; p.pos = [sp[0], sp[1], sp[2]]; p.respawnTimer = null; p.hold = 0;
+  emitRoom(room, 'respawn', { id: p.id, pos: p.pos, hp: p.hp });
 }
-function damagePlayer(room, victim, attacker, amount) {
-  if (!victim || victim.dead || victim.sid === attacker.sid) return;
+function damage(room, victim, attacker, amount) {
+  if (!victim || victim.dead || victim.id === attacker.id) return;
   victim.hp = Math.max(0, victim.hp - amount);
-  emitRoom(room, 'hpUpdate', { id: victim.sid, hp: victim.hp, hitBy: attacker.sid });
+  emitRoom(room, 'hpUpdate', { id: victim.id, hp: victim.hp, hitBy: attacker.id });
   if (victim.hp <= 0) killPlayer(room, victim, attacker);
 }
 
-io.use((socket, next) => {
-  const t = socket.handshake.auth && socket.handshake.auth.token;
-  const u = userFromToken(t);
-  socket.data.userId = u ? u.id : null;
-  next();
-});
-
-function bindUser(socket, userId) {
-  socket.data.userId = userId;
-  if (!userId) return;
-  if (!userSockets.has(userId)) userSockets.set(userId, new Set());
-  userSockets.get(userId).add(socket.id);
+function leaveRoom(socket) {
+  const room = socket.data.room; if (!room) return;
+  const p = room.players.get(socket.id);
+  socket.leave(roomName(room));
+  socket.data.room = null;
+  if (!p) return;
+  if (p.respawnTimer) clearTimeout(p.respawnTimer);
+  room.players.delete(socket.id);
+  const o = onlineUsers.get(p.uid); if (o && o.socketId === socket.id) onlineUsers.delete(p.uid);
+  emitRoom(room, 'playerLeft', { id: socket.id });
+  sendBoard(room);
+  if (!room.players.size) {
+    room.walls.forEach((w) => clearTimeout(w.timer));
+    rooms.delete(room.id);
+  }
 }
 
+io.use((socket, next) => {
+  const u = userFromToken(socket.handshake.auth && socket.handshake.auth.token);
+  if (!u) return next(new Error('auth'));
+  socket.data.uid = u.id; next();
+});
+
 io.on('connection', (socket) => {
-  socket.data.room = null; socket.data.player = null;
-  bindUser(socket, socket.data.userId);
+  const user = getUser(socket.data.uid);
+  if (!user) return socket.disconnect(true);
 
-  socket.on('auth', (token) => {
-    const u = userFromToken(token);
-    if (socket.data.userId) { const s = userSockets.get(socket.data.userId); if (s) s.delete(socket.id); }
-    bindUser(socket, u ? u.id : null);
-    if (u) socket.emit('tix', u.tix);
-  });
-
-  socket.on('joinPlace', (d) => {
-    const u = db.users[socket.data.userId];
-    if (!u) return socket.emit('kicked', { reason: 'Please log in to play' });
-    const place = db.places[parseInt(d && d.placeId, 10)];
-    if (!place) return socket.emit('kicked', { reason: 'Place not found' });
+  socket.on('joinPlace', (data, ack) => {
+    ack = typeof ack === 'function' ? ack : () => {};
     if (socket.data.room) leaveRoom(socket);
-    // Один аккаунт — одна игровая сессия
-    const old = roomOfUser.get(u.id);
-    if (old) {
-      const os = io.sockets.sockets.get(old.sid);
-      if (os) { os.emit('kicked', { reason: 'You joined from another window' }); leaveRoom(os); }
-      else roomOfUser.delete(u.id);
+    const place = db.places[Number((data || {}).placeId)];
+    if (!place) return ack({ error: 'Place not found' });
+    const room = getRoom(place);
+    if (room.players.size >= MAX_PLAYERS) return ack({ error: 'Server is full' });
+
+    // один аккаунт — одно подключение
+    const prev = onlineUsers.get(user.id);
+    if (prev && prev.socketId !== socket.id) {
+      const ps = io.sockets.sockets.get(prev.socketId);
+      if (ps) { ps.emit('kicked', { reason: 'You joined from another location.' }); leaveRoom(ps); }
     }
-    const room = getRoom(place.id);
-    room.spawns = spawnsFor(place);
-    room.voidY = place.builtin === 'sword_arena' ? -50 : ((place.data && place.data.voidY) || -50);
+
+    room.spawns = (place.spawns && place.spawns.length) ? place.spawns : [[0, 10, 0]];
+    room.voidY = typeof place.voidY === 'number' ? place.voidY : -50;
     const sp = room.spawns[Math.floor(Math.random() * room.spawns.length)];
-    const gears = loadoutOf(u);
     const p = {
-      sid: socket.id, userId: u.id, name: u.username, nickColor: nickColorOf(u), isCreator: u.role === 'creator',
-      look: lookOf(u), gears: new Set(gears), pos: [sp[0], sp[1], sp[2]], rot: 0, anim: 'idle', hold: '',
-      hp: MAX_HP, dead: false, cd: {}, respawnTimer: null, lastState: 0
+      id: socket.id, uid: user.id, user, name: user.username, nickColor: nickColorFor(user), creator: user.creator,
+      avatar: renderAvatar(user), pos: [sp[0], sp[1], sp[2]], rot: 0, anim: 'idle', hold: 0,
+      hp: MAX_HP, dead: false, kos: 0, wos: 0, cd: {}, respawnTimer: null, lastState: 0
     };
     room.players.set(socket.id, p);
-    roomOfUser.set(u.id, { placeId: place.id, sid: socket.id });
-    socket.join(roomName(room.id));
-    socket.data.room = room; socket.data.player = p;
+    socket.data.room = room;
+    socket.join(roomName(room));
+    onlineUsers.set(user.id, { socketId: socket.id, placeId: place.id });
 
-    u.placeVisits += 1; place.visits += 1;
-    const gotDaily = claimDaily(u); if (gotDaily) io.to(socket.id).emit('tixAward', { amount: DAILY_TIX, reason: 'DAILY' });
-    addTix(u, 0); markDirty();
+    const lastVisit = user.visits[place.id] || 0;
+    if (now() - lastVisit > 600000) { user.visits[place.id] = now(); place.visits = (place.visits || 0) + 1; markDirty(); }
 
+    ack({ ok: true });
     socket.emit('init', {
-      id: socket.id, self: pubPlayer(p),
-      players: [...room.players.values()].filter((o) => o.sid !== socket.id).map(pubPlayer),
-      walls: [...room.walls.values()].map((w) => ({ id: w.id, owner: w.owner, pos: w.pos, rot: w.rot })),
-      maxHp: MAX_HP, gears, place: { id: place.id, name: place.name, builtin: place.builtin || null },
-      tix: u.tix
+      id: socket.id, uid: user.id, maxHp: MAX_HP, self: publicPlayer(p),
+      place: { id: place.id, name: place.name, builtinMap: place.builtinMap || null, map: place.map || null, voidY: room.voidY },
+      players: [...room.players.values()].filter((o) => o.id !== p.id).map(publicPlayer),
+      walls: [...room.walls.values()].map((w) => ({ id: w.id, owner: w.owner, pos: w.pos, rot: w.rot }))
     });
-    socket.to(roomName(room.id)).emit('playerJoined', pubPlayer(p));
-    sendLeaderboard(room);
+    socket.to(roomName(room)).emit('playerJoined', publicPlayer(p));
+    sendBoard(room);
   });
 
   socket.on('leavePlace', () => leaveRoom(socket));
 
+  const ctx = () => {
+    const room = socket.data.room; if (!room) return null;
+    const p = room.players.get(socket.id); return p ? { room, p } : null;
+  };
+
   socket.on('state', (s) => {
-    const room = socket.data.room, p = socket.data.player;
-    if (!room || !p || p.dead || !s || !Array.isArray(s.pos)) return;
-    const t = Date.now(); if (t - p.lastState < 20) return; p.lastState = t;
-    p.pos = [clampNum(s.pos[0], -3000, 3000), clampNum(s.pos[1], -3000, 3000), clampNum(s.pos[2], -3000, 3000)];
+    const c = ctx(); if (!c || c.p.dead || !s || !Array.isArray(s.pos)) return;
+    const { room, p } = c, t = now();
+    if (t - p.lastState < 20) return; p.lastState = t;
+    p.pos = [clampNum(s.pos[0], -4000, 4000), clampNum(s.pos[1], -3000, 3000), clampNum(s.pos[2], -4000, 4000)];
     p.rot = clampNum(s.rot, -1000, 1000);
-    p.anim = ['idle', 'walk', 'jump', 'sit'].includes(s.anim) ? s.anim : 'idle';
-    p.hold = GEARS.includes(s.hold) ? s.hold : '';
-    socket.volatile.to(roomName(room.id)).emit('state', { id: p.sid, pos: p.pos, rot: p.rot, anim: p.anim, hold: p.hold });
-    if (p.pos[1] < room.voidY) { p.hp = 0; emitRoom(room, 'hpUpdate', { id: p.sid, hp: 0, hitBy: null }); killPlayer(room, p, null); }
+    p.anim = ['idle', 'walk', 'jump'].includes(s.anim) ? s.anim : 'idle';
+    p.hold = Math.floor(clampNum(s.hold, 0, 6, 0));
+    socket.volatile.to(roomName(room)).emit('state', { id: p.id, pos: p.pos, rot: p.rot, anim: p.anim, hold: p.hold });
+    if (p.pos[1] < room.voidY) { p.hp = 0; emitRoom(room, 'hpUpdate', { id: p.id, hp: 0, hitBy: null }); killPlayer(room, p, null); }
   });
 
   socket.on('reset', () => {
-    const room = socket.data.room, p = socket.data.player; if (!room || !p || p.dead) return;
-    p.hp = 0; emitRoom(room, 'hpUpdate', { id: p.sid, hp: 0, hitBy: null }); killPlayer(room, p, null);
+    const c = ctx(); if (!c || c.p.dead) return;
+    c.p.hp = 0; emitRoom(c.room, 'hpUpdate', { id: c.p.id, hp: 0, hitBy: null }); killPlayer(c.room, c.p, null);
   });
 
-  // Linked Sword
   socket.on('attack', (d) => {
-    const room = socket.data.room, p = socket.data.player; if (!room || !p || p.dead || !d || !p.gears.has('sword')) return;
-    const type = d.type === 'lunge' ? 'lunge' : 'swing';
-    if (!cooldownOk(p, type, COOLDOWN[type])) return;
-    emitRoom(room, 'attack', { id: p.sid, type });
-    room.players.forEach((t) => { if (t.sid !== p.sid && !t.dead && dist3(p.pos, t.pos) <= SWORD_RANGE[type]) damagePlayer(room, t, p, DAMAGE[type]); });
-  });
-
-  // Снаряды: superball / paintball / rocket
-  function launch(type, gear, d) {
-    const room = socket.data.room, p = socket.data.player;
-    if (!room || !p || p.dead || !d || !Array.isArray(d.pos) || !Array.isArray(d.vel) || !p.gears.has(gear)) return;
-    if (!cooldownOk(p, type, COOLDOWN[type])) return;
-    const id = room.projSeq++;
-    const pos = d.pos.slice(0, 3).map((v) => clampNum(v, -3000, 3000));
-    const vel = d.vel.slice(0, 3).map((v) => clampNum(v, -250, 250));
-    room.projs.set(id, { id, type, owner: p.sid, t: Date.now(), origin: pos, hit: new Set(), done: false });
-    setTimeout(() => room.projs.delete(id), PROJ_LIFETIME_MS + 1500);
-    emitRoom(room, 'projectile', { id, type, owner: p.sid, pos, vel });
-  }
-  socket.on('throwBall', (d) => launch('superball', 'superball', d));
-  socket.on('shoot', (d) => launch('paintball', 'paintball', d));
-  socket.on('rocket', (d) => launch('rocket', 'rocket', d));
-
-  socket.on('projHit', (d) => {
-    const room = socket.data.room, p = socket.data.player; if (!room || !p || p.dead || !d) return;
-    const pr = room.projs.get(d.projId);
-    if (!pr || pr.owner !== p.sid || pr.type === 'rocket' || Date.now() - pr.t > PROJ_LIFETIME_MS) return;
-    const target = room.players.get(d.target);
-    if (!target || target.dead || pr.hit.has(target.sid) || dist3(p.pos, target.pos) > 160) return;
-    pr.hit.add(target.sid);
-    damagePlayer(room, target, p, DAMAGE[pr.type]);
-  });
-
-  socket.on('rocketBoom', (d) => {
-    const room = socket.data.room, p = socket.data.player; if (!room || !p || p.dead || !d || !Array.isArray(d.pos)) return;
-    const pr = room.projs.get(d.projId);
-    if (!pr || pr.owner !== p.sid || pr.type !== 'rocket' || pr.done) return;
-    const age = (Date.now() - pr.t) / 1000; if (age > PROJ_LIFETIME_MS / 1000) return;
-    const pos = d.pos.slice(0, 3).map((v) => clampNum(v, -3000, 3000));
-    if (dist3(pos, pr.origin) > 120 * age + 25) return; // не дальше возможного полёта
-    pr.done = true;
-    emitRoom(room, 'explosion', { id: pr.id, pos, radius: ROCKET_RADIUS });
-    room.players.forEach((t) => {
-      if (t.dead || t.sid === p.sid) return;
-      const dd = dist3(pos, [t.pos[0], t.pos[1] + 2.5, t.pos[2]]);
-      if (dd <= ROCKET_RADIUS) damagePlayer(room, t, p, Math.round(15 + 45 * (1 - dd / ROCKET_RADIUS)));
-    });
-  });
-
-  // Trowel
-  socket.on('buildWall', (d) => {
-    const room = socket.data.room, p = socket.data.player; if (!room || !p || p.dead || !d || !Array.isArray(d.pos) || !p.gears.has('trowel')) return;
-    if (!cooldownOk(p, 'wall', COOLDOWN.wall)) return;
-    const own = [...room.walls.values()].filter((w) => w.owner === p.sid);
-    if (own.length >= 3) { clearTimeout(own[0].timer); room.walls.delete(own[0].id); emitRoom(room, 'wallRemoved', { id: own[0].id }); }
-    const id = room.wallSeq++;
-    const wall = { id, owner: p.sid, pos: d.pos.slice(0, 3).map((v) => clampNum(v, -3000, 3000)), rot: clampNum(d.rot, -1000, 1000) };
-    wall.timer = setTimeout(() => { room.walls.delete(id); emitRoom(room, 'wallRemoved', { id }); }, WALL_LIFETIME_MS);
-    room.walls.set(id, wall);
-    emitRoom(room, 'wallBuilt', { id, owner: p.sid, pos: wall.pos, rot: wall.rot });
-  });
-
-  // Bloxy Cola
-  socket.on('cola', () => {
-    const room = socket.data.room, p = socket.data.player; if (!room || !p || p.dead || !p.gears.has('cola')) return;
-    if (!cooldownOk(p, 'cola', COOLDOWN.cola)) return;
-    p.hp = Math.min(MAX_HP, p.hp + 30);
-    emitRoom(room, 'cola', { id: p.sid });
-    emitRoom(room, 'hpUpdate', { id: p.sid, hp: p.hp, hitBy: null });
-  });
-
-  // Чат (ник Builderman всегда жёлтый)
-  socket.on('chat', (text) => {
-    const room = socket.data.room, p = socket.data.player; if (!room || !p) return;
-    text = cleanText(String(text || '').replace(/[\r\n]+/g, ' '), 100); if (!text) return;
-    if (!cooldownOk(p, 'chat', COOLDOWN.chat)) return;
-    emitRoom(room, 'chat', { id: p.sid, userId: p.userId, name: p.name, nickColor: p.nickColor, isCreator: p.isCreator, text });
-  });
-
-  socket.on('disconnect', () => {
-    leaveRoom(socket);
-    const uid = socket.data.userId;
-    if (uid) {
-      const s = userSockets.get(uid);
-      if (s) { s.delete(socket.id); if (!s.size) userSockets.delete(uid); }
-      if (db.users[uid]) db.users[uid].lastSeen = Date.now();
+    const c = ctx(); if (!c || c.p.dead || !d) return;
+    const { room, p } = c, type = d.type === 'lunge' ? 'lunge' : 'swing';
+    if (!cooldownOk(p, type, CD[type])) return;
+    emitRoom(room, 'attack', { id: p.id, type });
+    for (const t of room.players.values()) {
+      if (t.id !== p.id && !t.dead && dist3(p.pos, t.pos) <= RANGE[type]) damage(room, t, p, DAMAGE[type]);
     }
   });
+
+  // Снаряды: ball (Superball), paint (Paintball Gun), rocket (Rocket Launcher)
+  socket.on('fire', (d) => {
+    const c = ctx(); if (!c || c.p.dead || !d || !PROJ[d.kind] || !Array.isArray(d.pos) || !Array.isArray(d.vel)) return;
+    const { room, p } = c, cfg = PROJ[d.kind];
+    if (!cooldownOk(p, 'fire_' + d.kind, cfg.cd)) return;
+    const id = room.seq++;
+    room.projs.set(id, { id, kind: d.kind, owner: p.id, t: now(), hit: new Set(), boomed: false });
+    setTimeout(() => room.projs.delete(id), cfg.life + 1000);
+    emitRoom(room, 'projectile', {
+      id, kind: d.kind, owner: p.id,
+      pos: d.pos.slice(0, 3).map((v) => clampNum(v, -4000, 4000)),
+      vel: d.vel.slice(0, 3).map((v) => clampNum(v, -300, 300))
+    });
+  });
+  socket.on('projHit', (d) => {
+    const c = ctx(); if (!c || c.p.dead || !d) return;
+    const { room, p } = c, pr = room.projs.get(d.id);
+    if (!pr || pr.owner !== p.id || pr.kind === 'rocket' || now() - pr.t > PROJ[pr.kind].life) return;
+    const t = room.players.get(d.target);
+    if (!t || t.dead || pr.hit.has(t.id) || dist3(p.pos, t.pos) > 160) return;
+    pr.hit.add(t.id);
+    damage(room, t, p, PROJ[pr.kind].dmg);
+  });
+  socket.on('rocketBoom', (d) => {
+    const c = ctx(); if (!c || !d || !Array.isArray(d.pos)) return;
+    const { room, p } = c, pr = room.projs.get(d.id);
+    if (!pr || pr.owner !== p.id || pr.kind !== 'rocket' || pr.boomed || now() - pr.t > PROJ.rocket.life) return;
+    const pos = d.pos.slice(0, 3).map((v) => clampNum(v, -4000, 4000));
+    if (dist3(p.pos, pos) > 400) return;
+    pr.boomed = true;
+    emitRoom(room, 'explosion', { id: pr.id, pos });
+    const R = PROJ.rocket.radius;
+    for (const t of room.players.values()) {
+      if (t.id === p.id || t.dead) continue;
+      const dd = dist3([t.pos[0], t.pos[1] + 2.5, t.pos[2]], pos);
+      if (dd < R) damage(room, t, p, Math.max(10, Math.round(PROJ.rocket.dmg * (1 - dd / R))));
+    }
+  });
+
+  socket.on('buildWall', (d) => {
+    const c = ctx(); if (!c || c.p.dead || !d || !Array.isArray(d.pos)) return;
+    const { room, p } = c;
+    if (!cooldownOk(p, 'wall', CD.wall)) return;
+    const own = [...room.walls.values()].filter((w) => w.owner === p.id);
+    if (own.length >= 3) {
+      clearTimeout(own[0].timer); room.walls.delete(own[0].id); emitRoom(room, 'wallRemoved', { id: own[0].id });
+    }
+    const id = room.wallSeq++;
+    const w = { id, owner: p.id, pos: d.pos.slice(0, 3).map((v) => clampNum(v, -4000, 4000)), rot: Math.abs(Number(d.rot)) > 1 ? Math.PI / 2 : 0 };
+    w.timer = setTimeout(() => { room.walls.delete(id); emitRoom(room, 'wallRemoved', { id }); }, WALL_LIFETIME_MS);
+    room.walls.set(id, w);
+    emitRoom(room, 'wallBuilt', { id, owner: p.id, pos: w.pos, rot: w.rot });
+  });
+
+  socket.on('cola', () => {
+    const c = ctx(); if (!c || c.p.dead) return;
+    const { room, p } = c;
+    if (!cooldownOk(p, 'cola', CD.cola)) return;
+    p.hp = Math.min(MAX_HP, p.hp + 30);
+    emitRoom(room, 'cola', { id: p.id });
+    emitRoom(room, 'hpUpdate', { id: p.id, hp: p.hp, hitBy: null });
+  });
+
+  socket.on('chat', (t) => {
+    const c = ctx(); if (!c) return;
+    const { room, p } = c, msg = line(t, 100);
+    if (!msg || !cooldownOk(p, 'chat', CD.chat)) return;
+    emitRoom(room, 'chat', { id: p.id, uid: p.uid, name: p.name, nickColor: p.nickColor, text: msg });
+  });
+
+  socket.on('disconnect', () => leaveRoom(socket));
 });
 
-/* ---------------------------------------------------------------
+setInterval(() => { rooms.forEach((r) => { if (r.players.size) sendBoard(r); }); }, 5000);
+
+/* =====================================================================
    СТАРТ
---------------------------------------------------------------- */
-ensureSeeds();
-saveNow();
-server.listen(PORT, () => console.log('OLDBLOX server listening on port ' + PORT));
+===================================================================== */
+loadDb();
+seed().then(() => {
+  saveNow();
+  server.listen(PORT, () => console.log('OLDBLOX server on port ' + PORT));
+}).catch((e) => { console.error('Boot failed', e); process.exit(1); });
