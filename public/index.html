@@ -1,1 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Bloxy - Classic 2011</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+<!--
+  КОНТРАКТ ID/КЛАССОВ ДЛЯ textures.js / player.js / game.js:
+  Старт:     #startScreen, #nickInput, #playBtn, #previewCanvas, #tixCount
+  Кастомайз: .tab-btn[data-tab], .tab-panel#tab-colors|#tab-hats|#tab-faces|#tab-shirts,
+             .part-btn[data-part], .swatch[data-color], .opt[data-hat|data-face|data-shirt],
+             canvas.thumb[data-kind=face|shirt][data-id], #capDirBtn
+  Игра:      #gameUI, #gameCanvas, #menu (#resetBtn, #customizeBtn, #soundBtn),
+             #chatBox (#chatLog, #chatInput), #leaderboard (#lbBody), #healthFill, #healthText,
+             #hotbar .slot[data-slot=1..4] canvas.slot-icon, #tixHud, #respawnMsg, #toast
+-->
+</head>
+<body>
 
+<!-- ========== ШАПКА САЙТА ========== -->
+<div id="siteHeader">
+  <div id="logo">BLOXY</div>
+  <div id="navLinks"><span>Home</span><span>Games</span><span class="active">Character</span><span>Catalog</span></div>
+  <div id="tixBox" title="Tickets - 100% free, earned by playing">
+    <span class="tixIcon">Tx</span> <b id="tixCount">0</b> Tix
+  </div>
+</div>
+
+<!-- ========== СТАРТОВЫЙ ЭКРАН ========== -->
+<div id="startScreen">
+  <div id="startWrap">
+
+    <div id="leftCol" class="box">
+      <div class="boxTitle">Play Now</div>
+      <div class="boxBody">
+        <label for="nickInput" class="lbl">Username:</label>
+        <input id="nickInput" type="text" maxlength="20" value="Guest 1337" autocomplete="off" spellcheck="false">
+        <canvas id="previewCanvas" width="280" height="340"></canvas>
+        <div class="hint">Drag with mouse to rotate</div>
+        <button id="playBtn" type="button">PLAY</button>
+        <div class="smallNote">Everything is free. Earn Tix by playing: +10 for joining, +5 per KO.</div>
+      </div>
+    </div>
+
+    <div id="rightCol" class="box">
+      <div class="boxTitle">Customize Character</div>
+      <div id="tabBar">
+        <button class="tab-btn active" data-tab="colors" type="button">Body Colors</button>
+        <button class="tab-btn" data-tab="hats" type="button">Hats</button>
+        <button class="tab-btn" data-tab="faces" type="button">Faces</button>
+        <button class="tab-btn" data-tab="shirts" type="button">T-Shirts</button>
+      </div>
+
+      <div class="boxBody tabContent">
+
+        <!-- Body Colors -->
+        <div id="tab-colors" class="tab-panel active">
+          <div class="lbl">Select a body part, then pick a BrickColor:</div>
+          <div id="partRow">
+            <button class="part-btn active" data-part="head" type="button">Head</button>
+            <button class="part-btn" data-part="torso" type="button">Torso</button>
+            <button class="part-btn" data-part="leftArm" type="button">Left Arm</button>
+            <button class="part-btn" data-part="rightArm" type="button">Right Arm</button>
+            <button class="part-btn" data-part="leftLeg" type="button">Left Leg</button>
+            <button class="part-btn" data-part="rightLeg" type="button">Right Leg</button>
+          </div>
+          <div id="palette">
+            <div class="swatchWrap"><div class="swatch" data-color="#f5cd30" style="background:#f5cd30"></div><span>Bright yellow</span></div>
+            <div class="swatchWrap"><div class="swatch" data-color="#0d69ac" style="background:#0d69ac"></div><span>Bright blue</span></div>
+            <div class="swatchWrap"><div class="swatch" data-color="#a4bd47" style="background:#a4bd47"></div><span>Br. yellowish green</span></div>
+            <div class="swatchWrap"><div class="swatch" data-color="#c4281c" style="background:#c4281c"></div><span>Bright red</span></div>
+            <div class="swatchWrap"><div class="swatch" data-color="#f2f3f3" style="background:#f2f3f3"></div><span>White</span></div>
+            <div class="swatchWrap"><div class="swatch" data-color="#111111" style="background:#111111"></div><span>Really black</span></div>
+            <div class="swatchWrap"><div class="swatch" data-color="#cc8e69" style="background:#cc8e69"></div><span>Nougat</span></div>
+            <div class="swatchWrap"><div class="swatch" data-color="#a3a2a5" style="background:#a3a2a5"></div><span>Medium stone grey</span></div>
+          </div>
+          <button id="noobBtn" type="button" class="smallBtn">Reset to classic Noob</button>
+        </div>
+
+        <!-- Hats -->
+        <div id="tab-hats" class="tab-panel">
+          <div class="optGrid">
+            <button class="opt active" data-hat="none" type="button"><span class="optIcon">&#8709;</span>None</button>
+            <button class="opt" data-hat="domino" type="button"><span class="optIcon">&#9818;</span>Domino Crown</button>
+            <button class="opt" data-hat="valkyrie" type="button"><span class="optIcon">&#9813;</span>Valkyrie Helm</button>
+            <button class="opt" data-hat="fedora" type="button"><span class="optIcon">&#127913;</span>Bluesteel Fedora</button>
+            <button class="opt" data-hat="cap" type="button"><span class="optIcon">&#129506;</span>Red Baseball Cap</button>
+            <button class="opt" data-hat="shades" type="button"><span class="optIcon">&#9644;</span>Classic Shades</button>
+            <button class="opt" data-hat="hardhat" type="button"><span class="optIcon">&#9935;</span>Builders Club Hard Hat</button>
+          </div>
+          <button id="capDirBtn" type="button" class="smallBtn" data-dir="front">Cap: bill forward</button>
+        </div>
+
+        <!-- Faces -->
+        <div id="tab-faces" class="tab-panel">
+          <div class="optGrid">
+            <button class="opt active" data-face="default" type="button"><canvas class="thumb" data-kind="face" data-id="default" width="64" height="64"></canvas>Default</button>
+            <button class="opt" data-face="epic" type="button"><canvas class="thumb" data-kind="face" data-id="epic" width="64" height="64"></canvas>Epic Face</button>
+            <button class="opt" data-face="chill" type="button"><canvas class="thumb" data-kind="face" data-id="chill" width="64" height="64"></canvas>Chill</button>
+            <button class="opt" data-face="stitch" type="button"><canvas class="thumb" data-kind="face" data-id="stitch" width="64" height="64"></canvas>Stitchface</button>
+            <button class="opt" data-face="skeptical" type="button"><canvas class="thumb" data-kind="face" data-id="skeptical" width="64" height="64"></canvas>Skeptical</button>
+          </div>
+        </div>
+
+        <!-- T-Shirts -->
+        <div id="tab-shirts" class="tab-panel">
+          <div class="optGrid">
+            <button class="opt active" data-shirt="none" type="button"><span class="optIcon">&#8709;</span>None</button>
+            <button class="opt" data-shirt="R" type="button"><canvas class="thumb" data-kind="shirt" data-id="R" width="64" height="64"></canvas>Classic "R"</button>
+            <button class="opt" data-shirt="cola" type="button"><canvas class="thumb" data-kind="shirt" data-id="cola" width="64" height="64"></canvas>Bloxy Cola</button>
+            <button class="opt" data-shirt="radiation" type="button"><canvas class="thumb" data-kind="shirt" data-id="radiation" width="64" height="64"></canvas>Radiation</button>
+            <button class="opt" data-shirt="skull" type="button"><canvas class="thumb" data-kind="shirt" data-id="skull" width="64" height="64"></canvas>Skull</button>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+  </div>
+  <div id="footerNote">Bloxy &copy; 2011 &mdash; a free fan-made classic brick game. Not affiliated with any real company.</div>
+</div>
+
+<!-- ========== ИГРОВОЙ ИНТЕРФЕЙС (CoreGui) ========== -->
+<div id="gameUI" class="hidden">
+  <canvas id="gameCanvas"></canvas>
+
+  <!-- Верхний левый: меню -->
+  <div id="menu">
+    <button id="resetBtn" type="button">Reset Character</button>
+    <button id="customizeBtn" type="button">Customize</button>
+    <button id="soundBtn" type="button">Sound: ON</button>
+  </div>
+
+  <!-- Чат -->
+  <div id="chatBox">
+    <div id="chatLog"></div>
+    <input id="chatInput" type="text" maxlength="100" placeholder="To chat click here or press / key" autocomplete="off" spellcheck="false">
+  </div>
+
+  <!-- Верхний правый: лидерборд + здоровье -->
+  <div id="rightHud">
+    <div id="leaderboard">
+      <table>
+        <thead><tr><th class="nameCol">Player</th><th>Tix</th><th>KOs</th><th>WOs</th></tr></thead>
+        <tbody id="lbBody"></tbody>
+      </table>
+    </div>
+    <div id="healthWrap">
+      <div id="healthBar"><div id="healthFill"></div></div>
+      <div id="healthText">Health 100</div>
+    </div>
+    <div id="tixHud"><span class="tixIcon">Tx</span> <b id="tixHudCount">0</b> Tix</div>
+  </div>
+
+  <!-- Хотбар -->
+  <div id="hotbar">
+    <div class="slot active" data-slot="1"><span class="slotNum">1</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Linked Sword</span></div>
+    <div class="slot" data-slot="2"><span class="slotNum">2</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Superball</span></div>
+    <div class="slot" data-slot="3"><span class="slotNum">3</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Trowel</span></div>
+    <div class="slot" data-slot="4"><span class="slotNum">4</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Bloxy Cola</span></div>
+  </div>
+
+  <div id="respawnMsg" class="hidden">You died! Respawning...</div>
+  <div id="toast" class="hidden"></div>
+</div>
+
+<!-- Библиотеки (CDN, без сборщика) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="/socket.io/socket.io.js"></script>
+<!-- Модули игры (создаются на следующих шагах) -->
+<script src="textures.js"></script>
+<script src="sounds.js"></script>
+<script src="player.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
