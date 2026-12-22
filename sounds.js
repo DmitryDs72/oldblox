@@ -135,6 +135,38 @@
     },
     click(v = 1) {
       tone({ type: 'square', f0: 900, f1: 600, dur: 0.03, vol: 0.1 * v });
+    },
+    // --- Шаг 3: новые звуки (Rocket Launcher, Paintball, Speed Pad, бейджи, ошибки) ---
+    boom(v = 1) {
+      noise({ type: 'lowpass', f0: 1800, f1: 120, q: 0.8, dur: 0.7, vol: 0.7 * v });
+      tone({ type: 'sine', f0: 110, f1: 30, dur: 0.6, vol: 0.55 * v });
+      tone({ type: 'sawtooth', f0: 220, f1: 50, dur: 0.35, vol: 0.2 * v, filter: { type: 'lowpass', f: 500 } });
+    },
+    rocket(v = 1) {
+      noise({ type: 'bandpass', f0: 400, f1: 1800, q: 1, dur: 0.45, vol: 0.4 * v });
+      tone({ type: 'sawtooth', f0: 140, f1: 320, dur: 0.3, vol: 0.15 * v, filter: { type: 'lowpass', f: 900 } });
+    },
+    pop(v = 1) {
+      tone({ type: 'sine', f0: 900, f1: 200, dur: 0.08, vol: 0.35 * v });
+      noise({ type: 'highpass', f0: 3000, dur: 0.04, vol: 0.2 * v });
+    },
+    splat(v = 1) {
+      noise({ type: 'bandpass', f0: 700, f1: 250, q: 0.9, dur: 0.12, vol: 0.35 * v });
+    },
+    pad(v = 1) {
+      tone({ type: 'triangle', f0: 300, f1: 1000, dur: 0.22, vol: 0.25 * v });
+      tone({ type: 'sine', f0: 600, f1: 1500, dur: 0.18, vol: 0.12 * v, delay: 0.05 });
+    },
+    fanfare(v = 1) {
+      [523, 659, 784, 1047].forEach((f, i) => tone({ type: 'square', f0: f, f1: f, dur: 0.18, vol: 0.13 * v, delay: i * 0.11 }));
+      tone({ type: 'triangle', f0: 1047, f1: 1047, dur: 0.5, vol: 0.18 * v, delay: 0.46 });
+    },
+    error(v = 1) {
+      tone({ type: 'square', f0: 220, f1: 120, dur: 0.18, vol: 0.18 * v });
+    },
+    lava(v = 1) {
+      noise({ type: 'lowpass', f0: 900, f1: 200, q: 1, dur: 0.3, vol: 0.4 * v });
+      tone({ type: 'sawtooth', f0: 180, f1: 60, dur: 0.3, vol: 0.2 * v, filter: { type: 'lowpass', f: 500 } });
     }
   };
 
