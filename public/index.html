@@ -2,143 +2,563 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Bloxy - Classic 2011</title>
+<title>Brickyard - build, dress up, play</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/style.css">
 <!--
-  КОНТРАКТ ID/КЛАССОВ ДЛЯ textures.js / player.js / game.js:
-  Старт:     #startScreen, #nickInput, #playBtn, #previewCanvas, #tixCount
-  Кастомайз: .tab-btn[data-tab], .tab-panel#tab-colors|#tab-hats|#tab-faces|#tab-shirts,
-             .part-btn[data-part], .swatch[data-color], .opt[data-hat|data-face|data-shirt],
-             canvas.thumb[data-kind=face|shirt][data-id], #capDirBtn
-  Игра:      #gameUI, #gameCanvas, #menu (#resetBtn, #customizeBtn, #soundBtn),
-             #chatBox (#chatLog, #chatInput), #leaderboard (#lbBody), #healthFill, #healthText,
-             #hotbar .slot[data-slot=1..4] canvas.slot-icon, #tixHud, #respawnMsg, #toast
+  КОНТРАКТ ID/КЛАССОВ ДЛЯ textures.js / sounds.js / player.js / studio.js / game.js
+  Шапка:    #siteHeader, .nav-link[data-nav=home|games|catalog|character|create|people|forum|admin], #navAdmin,
+            #accountBox, #hdrName, #hdrTix, #settingsBtn, #logoutBtn
+  Auth:     #view-auth, #authTabLogin, #authTabReg, #authUser, #authPass, #authPass2, #authSubmit, #authMsg, #refNote
+  Views:    section.view#view-auth|home|games|catalog|character|create|people|profile|forum|admin  (+ .hidden)
+  Home:     #homeCanvas, #homeName, #homeId, #homeJoin, #homeTix, #homeBadges, #homeInv, #refUrl, #refCount,
+            #blurbInput, #blurbSave, #notices
+  Games:    #gamesList ; модалка #placeModal (#plName #plDesc #plCreator #plVisits #plOnline #plPlay #plEdit #plDelete)
+  Catalog:  .cat-btn[data-cat], #catQuery, #catSort, #catGrid, #catPager ; модалка #itemModal (#imTitle #imCanvas #imInfo #imTake #imMsg)
+  Character:#charCanvas, .ctab-btn[data-ctab], .ctab-panel#ctab-colors|hats|faces|shirts|pants|tshirts,
+            #charPartRow .part-btn[data-part], #charPalette (.swatch[data-color]), #charHats #charFaces #charShirts #charPants #charTshirts
+            (JS кладёт .opt[data-id] с canvas.thumb), #capDirBtn, #charNoob, #charSave, #charMsg
+  Create:   #createPlaces, #newPlaceBtn, #uploadForm (#upType #upName #upDesc #upPrice #upFile #hatCfg #hatScale
+            #hatOffX/Y/Z #hatRotX/Y/Z #hatPreview #upSubmit #upMsg)
+  People:   #peopleQuery, #peopleSearch, #peopleList, #peoplePager
+  Profile:  #profCanvas #profName #profStatus #profId #profJoin #profVisits #profKos #profWos #profBadges #profBlurb
+            #profWall #wallText #wallPost
+  Forum:    #forumList #forumNewBtn #forumNewBox(#fTitle #fBody #fPost) #forumThread(#thTitle #thBody #thReplies #thReplyBody #thReplyBtn #thBack #thDelete)
+  Admin:    #admQuery #admUsers #admTixTarget #admTixAmt #admTixBtn #admItemTarget #admItemSelect #admItemBtn
+            #admBadgeTarget #admBadgeSelect #admBadgeBtn #admVetTarget #admVetDays #admVetBtn
+            #admPubType #admPubName #admPubDesc #admPubPrice #admPubAs #admPubOffsale #admPubFile #admPubBtn
+            #admBackupBtn #admRestoreFile #admRestoreBtn #admAssets #admMsg
+  Settings: #settingsModal (#pwOld #pwNew #pwSave #pwMsg)
+  Studio:   #studio, .tool-btn[data-tool=select|move|scale|rotate|paint|material|delete], #stSnap, #stNew, #stPublish, #stExit,
+            .toolbox-item[data-part], #stPalette(.swatch), #stMaterial, #stSky, #stCanvas, #stHint,
+            #stExplorer, #stProps (#pName #pPosX/Y/Z #pSizeX/Y/Z #pRotX/Y/Z #pMaterial #pAnchored #pSpeed #pColorRow),
+            #publishModal (#pubName #pubDesc #pubOk #pubCancel #pubMsg)
+  Game:     #gameUI #gameCanvas #menu(#resetBtn #leaveBtn #soundBtn) #chatBox(#chatLog #chatInput) #leaderboard(#lbBody)
+            #healthFill #healthText #hotbar .slot[data-slot=1..6] canvas.slot-icon #tixHud #hudTix #respawnMsg #toast #placeTitle
+  Иконки:   canvas.badge-icon[data-badge] (Tex.drawBadge), canvas.thumb[data-kind][data-id]
 -->
 </head>
 <body>
 
-<!-- ========== ШАПКА САЙТА ========== -->
-<div id="siteHeader">
-  <div id="logo">BLOXY</div>
-  <div id="navLinks"><span>Home</span><span>Games</span><span class="active">Character</span><span>Catalog</span></div>
-  <div id="tixBox" title="Tickets - 100% free, earned by playing">
-    <span class="tixIcon">Tx</span> <b id="tixCount">0</b> Tix
+<!-- ============ ШАПКА ============ -->
+<header id="siteHeader" class="hidden">
+  <a id="logo" href="#home" title="Brickyard"><span class="lg1">BRICK</span><span class="lg2">YARD</span></a>
+  <nav id="mainNav">
+    <a class="nav-link" data-nav="home" href="#home">My Yard</a>
+    <a class="nav-link" data-nav="games" href="#games">Games</a>
+    <a class="nav-link" data-nav="catalog" href="#catalog">Catalog</a>
+    <a class="nav-link" data-nav="character" href="#character">Character</a>
+    <a class="nav-link" data-nav="create" href="#create">Create</a>
+    <a class="nav-link" data-nav="people" href="#people">People</a>
+    <a class="nav-link" data-nav="forum" href="#forum">Forum</a>
+    <a class="nav-link hidden" id="navAdmin" data-nav="admin" href="#admin">Admin</a>
+  </nav>
+  <div id="accountBox">
+    <span id="hdrName">Guest</span>
+    <span id="tixBox"><span class="tixIcon">Tx</span> <b id="hdrTix">0</b> Tix</span>
+    <button id="settingsBtn" class="btn small" type="button">Settings</button>
+    <button id="logoutBtn" class="btn small" type="button">Log out</button>
   </div>
-</div>
+</header>
 
-<!-- ========== СТАРТОВЫЙ ЭКРАН ========== -->
-<div id="startScreen">
-  <div id="startWrap">
+<main id="page">
 
-    <div id="leftCol" class="box">
-      <div class="boxTitle">Play Now</div>
+  <!-- ============ AUTH ============ -->
+  <section class="view" id="view-auth">
+    <div id="authWrap">
+      <div id="authHero">
+        <div class="bigLogo"><span class="lg1">BRICK</span><span class="lg2">YARD</span></div>
+        <p>A free retro-style brick playground. Dress up your character, build maps in your browser, and play with friends. Everything is free - earn Tix by playing.</p>
+        <ul>
+          <li>+10 Tix every day you log in</li>
+          <li>+5 Tix for every knockout</li>
+          <li>Build and publish your own places</li>
+          <li>Upload your own hats, shirts and pants</li>
+        </ul>
+      </div>
+      <div class="box" id="authBox">
+        <div class="boxTitle">Welcome</div>
+        <div class="tabBar">
+          <button class="tab-btn active" id="authTabLogin" type="button">Log in</button>
+          <button class="tab-btn" id="authTabReg" type="button">Sign up</button>
+        </div>
+        <div class="boxBody">
+          <div id="refNote" class="note hidden"></div>
+          <label class="lbl" for="authUser">Username</label>
+          <input id="authUser" type="text" maxlength="20" autocomplete="username" spellcheck="false">
+          <label class="lbl" for="authPass">Password</label>
+          <input id="authPass" type="password" maxlength="100" autocomplete="current-password">
+          <div id="authPass2Wrap" class="hidden">
+            <label class="lbl" for="authPass2">Repeat password</label>
+            <input id="authPass2" type="password" maxlength="100" autocomplete="new-password">
+          </div>
+          <button id="authSubmit" class="btn green big" type="button">Log in</button>
+          <div id="authMsg" class="msg"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ HOME ============ -->
+  <section class="view hidden" id="view-home">
+    <div class="cols">
+      <div class="box w300">
+        <div class="boxTitle">My Yard</div>
+        <div class="boxBody center">
+          <h2 id="homeName" class="uname">...</h2>
+          <canvas id="homeCanvas" class="avatarCanvas" width="260" height="320"></canvas>
+          <div class="kv"><span>User ID</span><b id="homeId">#</b></div>
+          <div class="kv"><span>Joined</span><b id="homeJoin">-</b></div>
+          <div class="kv"><span>Tix</span><b id="homeTix">0</b></div>
+          <a class="btn orange block" href="#character">Edit character</a>
+        </div>
+      </div>
+      <div class="col grow">
+        <div class="box">
+          <div class="boxTitle">Notifications</div>
+          <div class="boxBody"><div id="notices" class="noticeList"><div class="muted">Nothing new.</div></div></div>
+        </div>
+        <div class="box">
+          <div class="boxTitle">About me</div>
+          <div class="boxBody">
+            <textarea id="blurbInput" maxlength="300" rows="3" placeholder="Tell people about yourself..."></textarea>
+            <button id="blurbSave" class="btn small" type="button">Save</button>
+          </div>
+        </div>
+        <div class="box">
+          <div class="boxTitle">Badges</div>
+          <div class="boxBody"><div id="homeBadges" class="badgeRow"></div></div>
+        </div>
+        <div class="box">
+          <div class="boxTitle">Invite friends</div>
+          <div class="boxBody">
+            <p class="muted">Share your link. When 3 friends sign up with it you get the Ambassador badge and the exclusive Epic Face.</p>
+            <input id="refUrl" type="text" readonly>
+            <div class="muted">Friends joined: <b id="refCount">0</b> / 3</div>
+          </div>
+        </div>
+        <div class="box">
+          <div class="boxTitle">My inventory</div>
+          <div class="boxBody"><div id="homeInv" class="grid small"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ GAMES ============ -->
+  <section class="view hidden" id="view-games">
+    <h1>Games</h1>
+    <div id="gamesList" class="grid games"></div>
+  </section>
+
+  <!-- ============ CATALOG ============ -->
+  <section class="view hidden" id="view-catalog">
+    <h1>Catalog</h1>
+    <div class="toolbar">
+      <div id="catTabs" class="pills">
+        <button class="cat-btn active" data-cat="" type="button">All</button>
+        <button class="cat-btn" data-cat="hat" type="button">Hats</button>
+        <button class="cat-btn" data-cat="face" type="button">Faces</button>
+        <button class="cat-btn" data-cat="shirt" type="button">Shirts</button>
+        <button class="cat-btn" data-cat="pants" type="button">Pants</button>
+        <button class="cat-btn" data-cat="tshirt" type="button">T-Shirts</button>
+        <button class="cat-btn" data-cat="gear" type="button">Gears</button>
+      </div>
+      <input id="catQuery" type="text" placeholder="Search items..." maxlength="40">
+      <select id="catSort"><option value="new">Newest</option><option value="price">Price: low to high</option><option value="name">Name</option></select>
+    </div>
+    <div id="catGrid" class="grid items"></div>
+    <div id="catPager" class="pager"></div>
+  </section>
+
+  <!-- ============ CHARACTER ============ -->
+  <section class="view hidden" id="view-character">
+    <h1>Character</h1>
+    <div class="cols">
+      <div class="box w300">
+        <div class="boxTitle">Preview</div>
+        <div class="boxBody center">
+          <canvas id="charCanvas" class="avatarCanvas" width="280" height="340"></canvas>
+          <div class="hint">Drag with mouse to rotate</div>
+          <button id="charSave" class="btn green block" type="button">Save character</button>
+          <button id="charNoob" class="btn small block" type="button">Reset colors</button>
+          <div id="charMsg" class="msg"></div>
+        </div>
+      </div>
+      <div class="box grow">
+        <div class="boxTitle">Customize</div>
+        <div class="tabBar">
+          <button class="ctab-btn tab-btn active" data-ctab="colors" type="button">Body Colors</button>
+          <button class="ctab-btn tab-btn" data-ctab="hats" type="button">Hats</button>
+          <button class="ctab-btn tab-btn" data-ctab="faces" type="button">Faces</button>
+          <button class="ctab-btn tab-btn" data-ctab="shirts" type="button">Shirts</button>
+          <button class="ctab-btn tab-btn" data-ctab="pants" type="button">Pants</button>
+          <button class="ctab-btn tab-btn" data-ctab="tshirts" type="button">T-Shirts</button>
+        </div>
+        <div class="boxBody tabContent">
+          <div class="ctab-panel active" id="ctab-colors">
+            <div class="lbl">Pick a body part, then a color:</div>
+            <div id="charPartRow" class="pills">
+              <button class="part-btn active" data-part="head" type="button">Head</button>
+              <button class="part-btn" data-part="torso" type="button">Torso</button>
+              <button class="part-btn" data-part="leftArm" type="button">Left Arm</button>
+              <button class="part-btn" data-part="rightArm" type="button">Right Arm</button>
+              <button class="part-btn" data-part="leftLeg" type="button">Left Leg</button>
+              <button class="part-btn" data-part="rightLeg" type="button">Right Leg</button>
+            </div>
+            <div id="charPalette" class="palette"></div>
+          </div>
+          <div class="ctab-panel" id="ctab-hats">
+            <div class="muted">You can wear up to 3 hats at once.</div>
+            <div id="charHats" class="grid small"></div>
+            <button id="capDirBtn" class="btn small" type="button">Cap: bill forward</button>
+          </div>
+          <div class="ctab-panel" id="ctab-faces"><div id="charFaces" class="grid small"></div></div>
+          <div class="ctab-panel" id="ctab-shirts"><div id="charShirts" class="grid small"></div></div>
+          <div class="ctab-panel" id="ctab-pants"><div id="charPants" class="grid small"></div></div>
+          <div class="ctab-panel" id="ctab-tshirts"><div id="charTshirts" class="grid small"></div></div>
+          <p class="muted">Missing something? Get it in the <a href="#catalog">Catalog</a>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ CREATE ============ -->
+  <section class="view hidden" id="view-create">
+    <h1>Create</h1>
+    <div class="cols">
+      <div class="box grow">
+        <div class="boxTitle">My places (Studio)</div>
+        <div class="boxBody">
+          <button id="newPlaceBtn" class="btn green" type="button">New place in Studio</button>
+          <div id="createPlaces" class="grid games"></div>
+        </div>
+      </div>
+      <div class="box w420">
+        <div class="boxTitle">Upload asset</div>
+        <div class="boxBody" id="uploadForm">
+          <label class="lbl" for="upType">Type</label>
+          <select id="upType">
+            <option value="hat">Hat / accessory (.obj or .glb from Blender)</option>
+            <option value="tshirt">T-Shirt (.png / .jpg)</option>
+            <option value="shirt">Shirt (.png / .jpg)</option>
+            <option value="pants">Pants (.png / .jpg)</option>
+            <option value="face">Face (.png / .jpg)</option>
+          </select>
+          <label class="lbl" for="upName">Name</label>
+          <input id="upName" type="text" maxlength="40">
+          <label class="lbl" for="upDesc">Description</label>
+          <textarea id="upDesc" rows="2" maxlength="300"></textarea>
+          <label class="lbl" for="upPrice">Price (Tix, 0-100)</label>
+          <input id="upPrice" type="number" min="0" max="100" value="0">
+          <label class="lbl" for="upFile">File</label>
+          <input id="upFile" type="file" accept=".obj,.glb,.png,.jpg,.jpeg">
+          <div id="hatCfg">
+            <canvas id="hatPreview" class="avatarCanvas" width="260" height="260"></canvas>
+            <div class="rangeRow"><label>Scale</label><input id="hatScale" type="range" min="0.05" max="6" step="0.05" value="1"></div>
+            <div class="rangeRow"><label>Offset X</label><input id="hatOffX" type="range" min="-4" max="4" step="0.05" value="0"></div>
+            <div class="rangeRow"><label>Offset Y</label><input id="hatOffY" type="range" min="-4" max="4" step="0.05" value="0"></div>
+            <div class="rangeRow"><label>Offset Z</label><input id="hatOffZ" type="range" min="-4" max="4" step="0.05" value="0"></div>
+            <div class="rangeRow"><label>Rotate X</label><input id="hatRotX" type="range" min="-3.14" max="3.14" step="0.05" value="0"></div>
+            <div class="rangeRow"><label>Rotate Y</label><input id="hatRotY" type="range" min="-3.14" max="3.14" step="0.05" value="0"></div>
+            <div class="rangeRow"><label>Rotate Z</label><input id="hatRotZ" type="range" min="-3.14" max="3.14" step="0.05" value="0"></div>
+          </div>
+          <button id="upSubmit" class="btn green block" type="button">Upload to Catalog</button>
+          <div id="upMsg" class="msg"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ PEOPLE ============ -->
+  <section class="view hidden" id="view-people">
+    <h1>People</h1>
+    <div class="toolbar">
+      <input id="peopleQuery" type="text" placeholder="Username or ID..." maxlength="20">
+      <button id="peopleSearch" class="btn" type="button">Search</button>
+    </div>
+    <div id="peopleList" class="grid people"></div>
+    <div id="peoplePager" class="pager"></div>
+  </section>
+
+  <!-- ============ PROFILE ============ -->
+  <section class="view hidden" id="view-profile">
+    <div class="cols">
+      <div class="box w300">
+        <div class="boxTitle">Profile</div>
+        <div class="boxBody center">
+          <h2 id="profName" class="uname">...</h2>
+          <div id="profStatus" class="status">Offline</div>
+          <canvas id="profCanvas" class="avatarCanvas" width="260" height="320"></canvas>
+          <div class="kv"><span>User ID</span><b id="profId">#</b></div>
+          <div class="kv"><span>Joined</span><b id="profJoin">-</b></div>
+          <div class="kv"><span>Place visits</span><b id="profVisits">0</b></div>
+          <div class="kv"><span>Knockouts</span><b id="profKos">0</b></div>
+          <div class="kv"><span>Wipeouts</span><b id="profWos">0</b></div>
+        </div>
+      </div>
+      <div class="col grow">
+        <div class="box"><div class="boxTitle">About</div><div class="boxBody"><div id="profBlurb" class="muted"></div></div></div>
+        <div class="box"><div class="boxTitle">Badges</div><div class="boxBody"><div id="profBadges" class="badgeRow"></div></div></div>
+        <div class="box">
+          <div class="boxTitle">Wall</div>
+          <div class="boxBody">
+            <textarea id="wallText" rows="2" maxlength="200" placeholder="Leave a comment..."></textarea>
+            <button id="wallPost" class="btn small" type="button">Post</button>
+            <div id="profWall" class="wallList"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ FORUM ============ -->
+  <section class="view hidden" id="view-forum">
+    <h1>Forum</h1>
+    <div id="forumListWrap">
+      <button id="forumNewBtn" class="btn green" type="button">New thread</button>
+      <div id="forumNewBox" class="box hidden">
+        <div class="boxBody">
+          <label class="lbl" for="fTitle">Title</label>
+          <input id="fTitle" type="text" maxlength="80">
+          <label class="lbl" for="fBody">Message</label>
+          <textarea id="fBody" rows="5" maxlength="2000"></textarea>
+          <button id="fPost" class="btn green" type="button">Post thread</button>
+          <span id="fMsg" class="msg"></span>
+        </div>
+      </div>
+      <table class="table" id="forumTable"><thead><tr><th>Thread</th><th>Author</th><th>Replies</th><th>Last post</th></tr></thead><tbody id="forumList"></tbody></table>
+    </div>
+    <div id="forumThread" class="hidden">
+      <button id="thBack" class="btn small" type="button">&laquo; Back to forum</button>
+      <div class="box">
+        <div class="boxTitle" id="thTitle">...</div>
+        <div class="boxBody"><div id="thBody" class="postBody"></div></div>
+      </div>
+      <div id="thReplies"></div>
+      <div class="box">
+        <div class="boxBody">
+          <textarea id="thReplyBody" rows="3" maxlength="1500" placeholder="Write a reply..."></textarea>
+          <button id="thReplyBtn" class="btn green" type="button">Reply</button>
+          <button id="thDelete" class="btn red small hidden" type="button">Delete thread</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ ADMIN ============ -->
+  <section class="view hidden" id="view-admin">
+    <h1>Admin panel</h1>
+    <div id="admMsg" class="msg big"></div>
+    <div class="cols wrap">
+      <div class="box w420">
+        <div class="boxTitle">Give Tix</div>
+        <div class="boxBody">
+          <input id="admTixTarget" type="text" placeholder="Username or ID">
+          <input id="admTixAmt" type="number" value="100">
+          <button id="admTixBtn" class="btn green" type="button">Give</button>
+        </div>
+      </div>
+      <div class="box w420">
+        <div class="boxTitle">Give item</div>
+        <div class="boxBody">
+          <input id="admItemTarget" type="text" placeholder="Username or ID">
+          <select id="admItemSelect"></select>
+          <button id="admItemBtn" class="btn green" type="button">Give</button>
+        </div>
+      </div>
+      <div class="box w420">
+        <div class="boxTitle">Give badge</div>
+        <div class="boxBody">
+          <input id="admBadgeTarget" type="text" placeholder="Username or ID">
+          <select id="admBadgeSelect"></select>
+          <button id="admBadgeBtn" class="btn green" type="button">Give</button>
+        </div>
+      </div>
+      <div class="box w420">
+        <div class="boxTitle">Simulate account age (Veteran test)</div>
+        <div class="boxBody">
+          <input id="admVetTarget" type="text" placeholder="Username or ID">
+          <input id="admVetDays" type="number" value="365">
+          <button id="admVetBtn" class="btn orange" type="button">Apply</button>
+        </div>
+      </div>
+      <div class="box w420">
+        <div class="boxTitle">Publish official / exclusive item</div>
+        <div class="boxBody">
+          <select id="admPubType"><option value="face">Face</option><option value="hat">Hat (.obj/.glb)</option><option value="tshirt">T-Shirt</option><option value="shirt">Shirt</option><option value="pants">Pants</option></select>
+          <input id="admPubName" type="text" placeholder="Name" maxlength="40">
+          <input id="admPubDesc" type="text" placeholder="Description" maxlength="300">
+          <input id="admPubPrice" type="number" value="0" min="0">
+          <select id="admPubAs"><option value="Builderman">as Builderman</option><option value="OLDBLOX">as OLDBLOX</option></select>
+          <label class="check"><input id="admPubOffsale" type="checkbox"> Off sale (give-only)</label>
+          <input id="admPubFile" type="file" accept=".obj,.glb,.png,.jpg,.jpeg">
+          <button id="admPubBtn" class="btn green" type="button">Publish</button>
+        </div>
+      </div>
+      <div class="box w420">
+        <div class="boxTitle">Database backup</div>
+        <div class="boxBody">
+          <p class="muted">Download before every restart of the host - free hosts may wipe the disk.</p>
+          <button id="admBackupBtn" class="btn orange" type="button">Download Database Backup (.json)</button>
+          <hr>
+          <input id="admRestoreFile" type="file" accept=".json,application/json">
+          <button id="admRestoreBtn" class="btn red" type="button">Upload Backup</button>
+        </div>
+      </div>
+    </div>
+    <div class="box">
+      <div class="boxTitle">Users</div>
       <div class="boxBody">
-        <label for="nickInput" class="lbl">Username:</label>
-        <input id="nickInput" type="text" maxlength="20" value="Guest 1337" autocomplete="off" spellcheck="false">
-        <canvas id="previewCanvas" width="280" height="340"></canvas>
-        <div class="hint">Drag with mouse to rotate</div>
-        <button id="playBtn" type="button">PLAY</button>
-        <div class="smallNote">Everything is free. Earn Tix by playing: +10 for joining, +5 per KO.</div>
+        <input id="admQuery" type="text" placeholder="Search users..." maxlength="20">
+        <table class="table"><thead><tr><th>ID</th><th>Username</th><th>Tix</th><th>Days</th><th>Invites</th><th>Badges</th></tr></thead><tbody id="admUsers"></tbody></table>
       </div>
     </div>
-
-    <div id="rightCol" class="box">
-      <div class="boxTitle">Customize Character</div>
-      <div id="tabBar">
-        <button class="tab-btn active" data-tab="colors" type="button">Body Colors</button>
-        <button class="tab-btn" data-tab="hats" type="button">Hats</button>
-        <button class="tab-btn" data-tab="faces" type="button">Faces</button>
-        <button class="tab-btn" data-tab="shirts" type="button">T-Shirts</button>
-      </div>
-
-      <div class="boxBody tabContent">
-
-        <!-- Body Colors -->
-        <div id="tab-colors" class="tab-panel active">
-          <div class="lbl">Select a body part, then pick a BrickColor:</div>
-          <div id="partRow">
-            <button class="part-btn active" data-part="head" type="button">Head</button>
-            <button class="part-btn" data-part="torso" type="button">Torso</button>
-            <button class="part-btn" data-part="leftArm" type="button">Left Arm</button>
-            <button class="part-btn" data-part="rightArm" type="button">Right Arm</button>
-            <button class="part-btn" data-part="leftLeg" type="button">Left Leg</button>
-            <button class="part-btn" data-part="rightLeg" type="button">Right Leg</button>
-          </div>
-          <div id="palette">
-            <div class="swatchWrap"><div class="swatch" data-color="#f5cd30" style="background:#f5cd30"></div><span>Bright yellow</span></div>
-            <div class="swatchWrap"><div class="swatch" data-color="#0d69ac" style="background:#0d69ac"></div><span>Bright blue</span></div>
-            <div class="swatchWrap"><div class="swatch" data-color="#a4bd47" style="background:#a4bd47"></div><span>Br. yellowish green</span></div>
-            <div class="swatchWrap"><div class="swatch" data-color="#c4281c" style="background:#c4281c"></div><span>Bright red</span></div>
-            <div class="swatchWrap"><div class="swatch" data-color="#f2f3f3" style="background:#f2f3f3"></div><span>White</span></div>
-            <div class="swatchWrap"><div class="swatch" data-color="#111111" style="background:#111111"></div><span>Really black</span></div>
-            <div class="swatchWrap"><div class="swatch" data-color="#cc8e69" style="background:#cc8e69"></div><span>Nougat</span></div>
-            <div class="swatchWrap"><div class="swatch" data-color="#a3a2a5" style="background:#a3a2a5"></div><span>Medium stone grey</span></div>
-          </div>
-          <button id="noobBtn" type="button" class="smallBtn">Reset to classic Noob</button>
-        </div>
-
-        <!-- Hats -->
-        <div id="tab-hats" class="tab-panel">
-          <div class="optGrid">
-            <button class="opt active" data-hat="none" type="button"><span class="optIcon">&#8709;</span>None</button>
-            <button class="opt" data-hat="domino" type="button"><span class="optIcon">&#9818;</span>Domino Crown</button>
-            <button class="opt" data-hat="valkyrie" type="button"><span class="optIcon">&#9813;</span>Valkyrie Helm</button>
-            <button class="opt" data-hat="fedora" type="button"><span class="optIcon">&#127913;</span>Bluesteel Fedora</button>
-            <button class="opt" data-hat="cap" type="button"><span class="optIcon">&#129506;</span>Red Baseball Cap</button>
-            <button class="opt" data-hat="shades" type="button"><span class="optIcon">&#9644;</span>Classic Shades</button>
-            <button class="opt" data-hat="hardhat" type="button"><span class="optIcon">&#9935;</span>Builders Club Hard Hat</button>
-          </div>
-          <button id="capDirBtn" type="button" class="smallBtn" data-dir="front">Cap: bill forward</button>
-        </div>
-
-        <!-- Faces -->
-        <div id="tab-faces" class="tab-panel">
-          <div class="optGrid">
-            <button class="opt active" data-face="default" type="button"><canvas class="thumb" data-kind="face" data-id="default" width="64" height="64"></canvas>Default</button>
-            <button class="opt" data-face="epic" type="button"><canvas class="thumb" data-kind="face" data-id="epic" width="64" height="64"></canvas>Epic Face</button>
-            <button class="opt" data-face="chill" type="button"><canvas class="thumb" data-kind="face" data-id="chill" width="64" height="64"></canvas>Chill</button>
-            <button class="opt" data-face="stitch" type="button"><canvas class="thumb" data-kind="face" data-id="stitch" width="64" height="64"></canvas>Stitchface</button>
-            <button class="opt" data-face="skeptical" type="button"><canvas class="thumb" data-kind="face" data-id="skeptical" width="64" height="64"></canvas>Skeptical</button>
-          </div>
-        </div>
-
-        <!-- T-Shirts -->
-        <div id="tab-shirts" class="tab-panel">
-          <div class="optGrid">
-            <button class="opt active" data-shirt="none" type="button"><span class="optIcon">&#8709;</span>None</button>
-            <button class="opt" data-shirt="R" type="button"><canvas class="thumb" data-kind="shirt" data-id="R" width="64" height="64"></canvas>Classic "R"</button>
-            <button class="opt" data-shirt="cola" type="button"><canvas class="thumb" data-kind="shirt" data-id="cola" width="64" height="64"></canvas>Bloxy Cola</button>
-            <button class="opt" data-shirt="radiation" type="button"><canvas class="thumb" data-kind="shirt" data-id="radiation" width="64" height="64"></canvas>Radiation</button>
-            <button class="opt" data-shirt="skull" type="button"><canvas class="thumb" data-kind="shirt" data-id="skull" width="64" height="64"></canvas>Skull</button>
-          </div>
-        </div>
-
-      </div>
+    <div class="box">
+      <div class="boxTitle">Assets</div>
+      <div class="boxBody"><table class="table"><thead><tr><th>ID</th><th>Type</th><th>Name</th><th>By</th><th>Price</th><th></th></tr></thead><tbody id="admAssets"></tbody></table></div>
     </div>
+  </section>
 
+</main>
+
+<!-- ============ МОДАЛКИ ============ -->
+<div class="modal hidden" id="placeModal">
+  <div class="modalBox box">
+    <div class="boxTitle"><span id="plName">Place</span><button class="closeX" data-close type="button">x</button></div>
+    <div class="boxBody">
+      <p id="plDesc" class="muted"></p>
+      <div class="kv"><span>Creator</span><b id="plCreator">-</b></div>
+      <div class="kv"><span>Visits</span><b id="plVisits">0</b></div>
+      <div class="kv"><span>Playing now</span><b id="plOnline">0</b></div>
+      <button id="plPlay" class="btn green big block" type="button">PLAY</button>
+      <button id="plEdit" class="btn orange block hidden" type="button">Edit in Studio</button>
+      <button id="plDelete" class="btn red small block hidden" type="button">Delete place</button>
+    </div>
   </div>
-  <div id="footerNote">Bloxy &copy; 2011 &mdash; a free fan-made classic brick game. Not affiliated with any real company.</div>
 </div>
 
-<!-- ========== ИГРОВОЙ ИНТЕРФЕЙС (CoreGui) ========== -->
+<div class="modal hidden" id="itemModal">
+  <div class="modalBox box">
+    <div class="boxTitle"><span id="imTitle">Item</span><button class="closeX" data-close type="button">x</button></div>
+    <div class="boxBody center">
+      <canvas id="imCanvas" class="avatarCanvas" width="260" height="260"></canvas>
+      <div id="imInfo" class="muted"></div>
+      <button id="imTake" class="btn green big block" type="button">Take</button>
+      <div id="imMsg" class="msg"></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="settingsModal">
+  <div class="modalBox box">
+    <div class="boxTitle">Settings - Change password<button class="closeX" data-close type="button">x</button></div>
+    <div class="boxBody">
+      <label class="lbl" for="pwOld">Current password</label>
+      <input id="pwOld" type="password" autocomplete="current-password">
+      <label class="lbl" for="pwNew">New password</label>
+      <input id="pwNew" type="password" autocomplete="new-password">
+      <button id="pwSave" class="btn green" type="button">Change password</button>
+      <div id="pwMsg" class="msg"></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="publishModal">
+  <div class="modalBox box">
+    <div class="boxTitle">Publish to Brickyard<button class="closeX" data-close type="button">x</button></div>
+    <div class="boxBody">
+      <label class="lbl" for="pubName">Place name</label>
+      <input id="pubName" type="text" maxlength="60">
+      <label class="lbl" for="pubDesc">Description</label>
+      <textarea id="pubDesc" rows="3" maxlength="500"></textarea>
+      <button id="pubOk" class="btn green" type="button">Publish</button>
+      <button id="pubCancel" class="btn" type="button">Cancel</button>
+      <div id="pubMsg" class="msg"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ STUDIO ============ -->
+<div id="studio" class="hidden">
+  <div id="stTop">
+    <span class="stTitle">Brickyard Studio</span>
+    <div class="toolGroup">
+      <button class="tool-btn active" data-tool="select" type="button" title="Select (1)">Select</button>
+      <button class="tool-btn" data-tool="move" type="button" title="Move (2)">Move</button>
+      <button class="tool-btn" data-tool="scale" type="button" title="Scale (3)">Scale</button>
+      <button class="tool-btn" data-tool="rotate" type="button" title="Rotate (4)">Rotate</button>
+      <button class="tool-btn" data-tool="paint" type="button" title="Paint (5)">Paint</button>
+      <button class="tool-btn" data-tool="material" type="button" title="Material (6)">Material</button>
+      <button class="tool-btn" data-tool="delete" type="button" title="Delete (Del)">Delete</button>
+    </div>
+    <label class="stLbl">Snap
+      <select id="stSnap"><option value="0">Off</option><option value="0.5">0.5</option><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select>
+    </label>
+    <button id="stNew" class="btn small" type="button">New</button>
+    <button id="stPublish" class="btn green small" type="button">Publish to Brickyard</button>
+    <button id="stExit" class="btn red small" type="button">Exit</button>
+  </div>
+  <div id="stBody">
+    <div id="stLeft">
+      <div class="stPanelTitle">Toolbox</div>
+      <div id="stToolbox">
+        <button class="toolbox-item" data-part="part" type="button">Part</button>
+        <button class="toolbox-item" data-part="sphere" type="button">Sphere</button>
+        <button class="toolbox-item" data-part="wedge" type="button">Wedge</button>
+        <button class="toolbox-item" data-part="spawn" type="button">Spawn</button>
+        <button class="toolbox-item" data-part="truss" type="button">Truss</button>
+        <button class="toolbox-item" data-part="kill" type="button">Kill Brick</button>
+        <button class="toolbox-item" data-part="speed" type="button">Speed Pad</button>
+        <button class="toolbox-item" data-part="tree" type="button">Tree</button>
+        <button class="toolbox-item" data-part="house" type="button">House</button>
+      </div>
+      <div class="stPanelTitle">Paint color</div>
+      <div id="stPalette" class="palette tight"></div>
+      <div class="stPanelTitle">Material</div>
+      <select id="stMaterial">
+        <option value="plastic">Plastic (studs)</option><option value="smooth">SmoothPlastic</option><option value="wood">Wood</option>
+        <option value="slate">Slate</option><option value="ice">Ice</option><option value="neon">Neon</option>
+      </select>
+      <div class="stPanelTitle">Sky</div>
+      <select id="stSky"><option value="day">Day</option><option value="dusk">Dusk</option><option value="night">Night</option></select>
+    </div>
+    <div id="stCenter">
+      <canvas id="stCanvas"></canvas>
+      <div id="stHint">RMB drag: orbit - Wheel: zoom - W/A/S/D: pan - F: focus - Ctrl+D: duplicate</div>
+    </div>
+    <div id="stRight">
+      <div class="stPanelTitle">Explorer</div>
+      <ul id="stExplorer"></ul>
+      <div class="stPanelTitle">Properties</div>
+      <div id="stProps">
+        <div class="prRow"><label>Name</label><input id="pName" type="text" maxlength="40"></div>
+        <div class="prRow"><label>Position</label><span class="xyz"><input id="pPosX" type="number" step="0.5"><input id="pPosY" type="number" step="0.5"><input id="pPosZ" type="number" step="0.5"></span></div>
+        <div class="prRow"><label>Size</label><span class="xyz"><input id="pSizeX" type="number" step="0.5" min="0.2"><input id="pSizeY" type="number" step="0.5" min="0.2"><input id="pSizeZ" type="number" step="0.5" min="0.2"></span></div>
+        <div class="prRow"><label>Rotation</label><span class="xyz"><input id="pRotX" type="number" step="5"><input id="pRotY" type="number" step="5"><input id="pRotZ" type="number" step="5"></span></div>
+        <div class="prRow"><label>Material</label>
+          <select id="pMaterial"><option value="plastic">Plastic</option><option value="smooth">SmoothPlastic</option><option value="wood">Wood</option><option value="slate">Slate</option><option value="ice">Ice</option><option value="neon">Neon</option></select></div>
+        <div class="prRow"><label>Anchored</label><input id="pAnchored" type="checkbox" checked></div>
+        <div class="prRow"><label>Speed</label><input id="pSpeed" type="number" min="20" max="120" step="5" value="50"></div>
+        <div class="prRow"><label>Color</label><span id="pColorRow" class="palette tight"></span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ ИГРОВОЙ ИНТЕРФЕЙС ============ -->
 <div id="gameUI" class="hidden">
   <canvas id="gameCanvas"></canvas>
-
-  <!-- Верхний левый: меню -->
   <div id="menu">
     <button id="resetBtn" type="button">Reset Character</button>
-    <button id="customizeBtn" type="button">Customize</button>
+    <button id="leaveBtn" type="button">Leave Game</button>
     <button id="soundBtn" type="button">Sound: ON</button>
   </div>
-
-  <!-- Чат -->
-  <div id="chatBox">
+  <div id="placeTitle"></div>
+  <div id="chatBox" class="idle">
     <div id="chatLog"></div>
     <input id="chatInput" type="text" maxlength="100" placeholder="To chat click here or press / key" autocomplete="off" spellcheck="false">
   </div>
-
-  <!-- Верхний правый: лидерборд + здоровье -->
   <div id="rightHud">
     <div id="leaderboard">
       <table>
@@ -150,28 +570,32 @@
       <div id="healthBar"><div id="healthFill"></div></div>
       <div id="healthText">Health 100</div>
     </div>
-    <div id="tixHud"><span class="tixIcon">Tx</span> <b id="tixHudCount">0</b> Tix</div>
+    <div id="tixHud"><span class="tixIcon">Tx</span> <b id="hudTix">0</b> Tix</div>
   </div>
-
-  <!-- Хотбар -->
   <div id="hotbar">
     <div class="slot active" data-slot="1"><span class="slotNum">1</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Linked Sword</span></div>
     <div class="slot" data-slot="2"><span class="slotNum">2</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Superball</span></div>
     <div class="slot" data-slot="3"><span class="slotNum">3</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Trowel</span></div>
-    <div class="slot" data-slot="4"><span class="slotNum">4</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Bloxy Cola</span></div>
+    <div class="slot" data-slot="4"><span class="slotNum">4</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Cola</span></div>
+    <div class="slot" data-slot="5"><span class="slotNum">5</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Paintball</span></div>
+    <div class="slot" data-slot="6"><span class="slotNum">6</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName">Rocket</span></div>
   </div>
-
-  <div id="respawnMsg" class="hidden">You died! Respawning...</div>
+  <div id="respawnMsg" class="hidden">You were knocked out! Respawning...</div>
   <div id="toast" class="hidden"></div>
 </div>
 
+<div id="globalToast" class="hidden"></div>
+
 <!-- Библиотеки (CDN, без сборщика) -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script src="/socket.io/socket.io.js"></script>
-<!-- Модули игры (создаются на следующих шагах) -->
-<script src="textures.js"></script>
-<script src="sounds.js"></script>
-<script src="player.js"></script>
-<script src="game.js"></script>
+<!-- Модули (создаются на следующих шагах) -->
+<script src="/textures.js"></script>
+<script src="/sounds.js"></script>
+<script src="/player.js"></script>
+<script src="/studio.js"></script>
+<script src="/game.js"></script>
 </body>
 </html>
