@@ -141,15 +141,6 @@
     const eye = (x, y, rx, ry) => { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, PI * 2); ctx.fill(); };
     const line = (x1, y1, x2, y2, w) => { ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
     switch (id) {
-      case 'epic': {
-        eye(40, 48, 10, 15); eye(88, 48, 10, 15);
-        ctx.fillStyle = '#fff'; eye(37, 42, 3.5, 4.5); eye(85, 42, 3.5, 4.5);
-        ctx.fillStyle = '#000';
-        line(24, 28, 52, 34, 5); line(104, 28, 76, 34, 5);
-        ctx.beginPath(); ctx.moveTo(24, 70); ctx.quadraticCurveTo(64, 134, 104, 70); ctx.closePath(); ctx.fill();
-        ctx.save(); ctx.clip(); ctx.fillStyle = '#fff'; ctx.fillRect(20, 68, 90, 13); ctx.restore();
-        break;
-      }
       case 'chill': {
         ctx.beginPath(); ctx.arc(42, 52, 9, 0, PI); ctx.fill();
         ctx.beginPath(); ctx.arc(86, 52, 9, 0, PI); ctx.fill();
@@ -461,7 +452,17 @@
     g.fillRect(-1.8, len * 0.35 + 3.5, 3.6, 7); g.strokeRect(-1.8, len * 0.35 + 3.5, 3.6, 7);
     g.restore();
   }
+  function drawCrown(canvas) {
+    const g = canvas.getContext('2d');
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    g.save(); g.scale(canvas.width / 64, canvas.height / 64);
+    g.lineJoin = 'round'; g.lineWidth = 3; g.strokeStyle = '#5a3d00'; g.fillStyle = '#f5cd30';
+    g.beginPath(); g.moveTo(8, 50); g.lineTo(4, 16); g.lineTo(20, 32); g.lineTo(32, 10); g.lineTo(44, 32); g.lineTo(60, 16); g.lineTo(56, 50); g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = '#c4281c'; [[32, 36], [18, 41], [46, 41]].forEach((c) => { g.beginPath(); g.arc(c[0], c[1], 3.2, 0, PI * 2); g.fill(); g.stroke(); });
+    g.restore();
+  }
   function drawBadge(canvas, key) {
+    if (key === 'creator') return drawCrown(canvas);
     const g = canvas.getContext('2d');
     g.clearRect(0, 0, canvas.width, canvas.height);
     g.save(); g.scale(canvas.width / 64, canvas.height / 64);
@@ -560,7 +561,31 @@
   function initUI() { refresh(document); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initUI); else initUI();
 
+  /* ===== значки рангов: admin = значок администратора, creator = Epic Face (картинку загружает админ) ===== */
+  let epicFaceId = null;
+  const rankUrls = {};
+  function setEpicFace(id) { epicFaceId = id || null; delete rankUrls.creator; }
+  function rankUrl(rank) {
+    if (rank === 'creator' && epicFaceId) return assetUrl(epicFaceId);
+    if (rank !== 'admin' && rank !== 'creator') return null;
+    if (!rankUrls[rank]) { const c = document.createElement('canvas'); c.width = c.height = 64; drawBadge(c, rank === 'admin' ? 'admin' : 'creator'); rankUrls[rank] = c.toDataURL(); }
+    return rankUrls[rank];
+  }
+  // Возвращает canvas size x size; картинку Epic Face дорисовывает асинхронно и зовёт onReady
+  function rankIcon(rank, size, onReady) {
+    if (rank !== 'admin' && rank !== 'creator') return null;
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    if (rank === 'creator' && epicFaceId) {
+      loadImage(assetUrl(epicFaceId)).then((im) => {
+        const g = c.getContext('2d'); g.clearRect(0, 0, size, size); g.drawImage(im, 0, 0, size, size);
+        if (onReady) onReady();
+      }).catch(() => { drawBadge(c, 'creator'); if (onReady) onReady(); });
+    } else drawBadge(c, rank === 'admin' ? 'admin' : 'creator');
+    return c;
+  }
+
   window.Tex = {
+    setEpicFace, rankUrl, rankIcon,
     BRICK_COLORS, GEAR_ICONS,
     partMaterials, studMaterials, makeBlock,
     drawFace, faceTexture, drawDecal, decalTexture,
