@@ -9,12 +9,12 @@
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const safeColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(c) ? c : '#000000');
-  const TOKEN_KEY = 'oldblox_token', NOTICE_KEY = 'oldblox_notices';
+  const TOKEN_KEY = 'oldblox_token';
   const DEFAULT_COLORS = { head: '#f5cd30', torso: '#0d69ac', leftArm: '#f5cd30', rightArm: '#f5cd30', leftLeg: '#a4bd47', rightLeg: '#a4bd47' };
 
   let token = null, me = null, cfg = null, inGame = false, notices = [];
   try { token = localStorage.getItem(TOKEN_KEY) || null; } catch (e) { /* ignore */ }
-  try { notices = JSON.parse(localStorage.getItem(NOTICE_KEY) || '[]'); if (!Array.isArray(notices)) notices = []; } catch (e) { notices = []; }
+  try { localStorage.removeItem('oldblox_notices'); } catch (e) { /* старый общий ключ уведомлений */ }
 
   let refId = null;
   try {
@@ -98,11 +98,7 @@
   /* ---------- Состояние аккаунта ---------- */
   function setMe(m) {
     me = m;
-    if (m.notices && m.notices.length) {
-      m.notices.forEach((n) => notices.unshift(n));
-      notices = notices.slice(0, 20);
-      try { localStorage.setItem(NOTICE_KEY, JSON.stringify(notices)); } catch (e) { /* ignore */ }
-    }
+    notices = m.notices || []; // уведомления приходят с сервера и принадлежат только этому аккаунту
     $('#hdrName').innerHTML = nameHtml(m.username, null, m.rank);
     const fb = $('#friendBadge'); fb.textContent = m.friendRequests || 0; fb.classList.toggle('hidden', !m.friendRequests);
     $('#hdrTix').textContent = m.tix;
@@ -191,10 +187,12 @@
   /* ---------- HOME ---------- */
   function renderNotices() {
     const el = $('#notices');
-    el.innerHTML = notices.length ? notices.map((n) => '<div class="notice">' + esc(n.text) + ' <span class="when muted">' + esc(fmtTime(n.time)) + '</span></div>').join('') : '<div class="muted">Nothing new.</div>';
+    el.innerHTML = notices.length ? notices.map((n) => '<div class="notice">' + esc(n.text) + ' <span class="when muted">' + esc(fmtTime(n.time)) + '</span></div>').join('') + '<button id="noticeClear" class="btn small" type="button">Clear all</button>' : '<div class="muted">Nothing new.</div>';
+    const cl = $('#noticeClear');
+    if (cl) cl.addEventListener('click', async () => { try { await api('POST', '/api/me/notices/clear', {}); notices = []; renderNotices(); } catch (e) { toast(e.message); } });
   }
   function itemOpt(it, extra) {
-    return '<button class="opt' + (extra || '') + '" data-id="' + it.id + '" type="button"><canvas class="thumb" width="64" height="64"></canvas><span>' + esc(it.name) + '</span></button>';
+    return '<button class="opt' + (extra || '') + '" data-id="' + it.id + '" title="ID #' + it.id + '" type="button"><canvas class="thumb" width="64" height="64"></canvas><span>' + esc(it.name) + '</span><small class="muted">#' + it.id + '</small></button>';
   }
   function drawThumbs(container, items) {
     const map = {}; items.forEach((i) => { map[i.id] = i; });
@@ -264,7 +262,7 @@
     const grid = $('#catGrid');
     grid.innerHTML = r.items.length ? r.items.map((it) =>
       '<div class="card' + (it.owned ? ' owned' : '') + '" data-id="' + it.id + '" style="cursor:pointer"><canvas class="thumb" width="96" height="96"></canvas>' +
-      '<div class="cardName">' + esc(it.name) + '</div><div class="cardSub">by ' + esc(it.creatorName) + '</div>' +
+      '<div class="cardName">' + esc(it.name) + '</div><div class="cardSub">ID #' + it.id + ' - by ' + esc(it.creatorName) + '</div>' +
       '<div class="price">' + (it.owned ? 'Owned' : (it.price ? it.price + ' Tix' : 'Free')) + '</div></div>').join('') : '<div class="muted">Nothing found.</div>';
     $$('.card', grid).forEach((c) => {
       const it = r.items.find((x) => String(x.id) === c.dataset.id);
@@ -286,7 +284,7 @@
   function openItem(it) {
     itemCtx = it;
     $('#imTitle').textContent = it.name;
-    $('#imInfo').innerHTML = esc(it.desc || '') + '<br>' + esc(it.type.toUpperCase()) + ' - by ' + esc(it.creatorName) + '<br><b>' + (it.price ? it.price + ' Tix' : 'Free') + '</b>';
+    $('#imInfo').innerHTML = esc(it.desc || '') + '<br><b>ID #' + it.id + '</b> - ' + esc(it.type.toUpperCase()) + ' - by ' + esc(it.creatorName) + '<br><b>' + (it.price ? it.price + ' Tix' : 'Free') + '</b>';
     setMsg($('#imMsg'), '');
     const btn = $('#imTake');
     btn.disabled = !!it.owned; btn.textContent = it.owned ? 'Owned' : (it.price ? 'Take - ' + it.price + ' Tix' : 'Take (free)');
@@ -441,8 +439,11 @@
     const r = await api('GET', '/api/people?q=' + encodeURIComponent(ppl.q) + '&page=' + ppl.page);
     const el = $('#peopleList');
     el.innerHTML = r.users.length ? r.users.map((u) =>
-      '<a class="card person" href="#profile/' + u.id + '" style="text-decoration:none;color:inherit"><span class="dot ' + (u.status === 'in-game' ? 'ingame' : u.status) + '"></span><span>' +
-      nameHtml(u.username, null, u.rank) + '<div class="cardSub">ID #' + u.id + '</div></span></a>').join('') : '<div class="muted">No users found.</div>';
+      '<div class="card person"><span class="dot ' + (u.status === 'in-game' ? 'ingame' : u.status) + '"></span><a href="#profile/' + u.id + '" style="text-decoration:none;color:inherit">' +
+      nameHtml(u.username, null, u.rank) + '<div class="cardSub">ID #' + u.id + '</div></a>' + (u.id === me.id ? '' : '<button class="btn small green" style="margin-left:auto" data-addf="' + u.id + '" type="button">Add friend</button>') + '</div>').join('') : '<div class="muted">No users found.</div>';
+    $$('#peopleList [data-addf]').forEach((b) => b.addEventListener('click', async () => {
+      try { const x = await api('POST', '/api/friends/request', { target: parseInt(b.dataset.addf, 10) }); b.textContent = x.state === 'friends' ? 'Friends!' : 'Sent'; b.disabled = true; refreshMe().catch(() => {}); } catch (e) { toast(e.message); }
+    }));
     renderPager($('#peoplePager'), r.page, r.total, r.per, (p) => { ppl.page = p; loadPeople(); });
   }
 
@@ -452,7 +453,7 @@
     profId = id;
     const p = await api('GET', '/api/user/' + id);
     $('#profName').innerHTML = nameHtml(p.username, null, p.rank);
-    $('#profFriends').textContent = p.friendCount || 0; renderFriendBtn(p);
+    $('#profFriends').textContent = p.friendCount || 0; renderFriendBtn(p); $('#profReport').classList.toggle('hidden', !p.friendState || p.friendState === 'self');
     const st = $('#profStatus');
     st.className = 'status ' + (p.status === 'in-game' ? 'ingame' : p.status);
     st.textContent = p.status === 'in-game' ? 'In-Game' : p.status === 'online' ? 'Online' : 'Offline';
@@ -467,6 +468,18 @@
   async function postWall() {
     const t = $('#wallText').value.trim(); if (!t) return;
     try { await api('POST', '/api/user/' + profId + '/wall', { text: t }); $('#wallText').value = ''; loadProfile(profId); } catch (e) { toast(e.message); }
+  }
+
+  /* ---------- REPORTS ---------- */
+  let reportCtx = null;
+  function openReport(kind, id, label) {
+    reportCtx = { kind, id }; $('#rpLabel').textContent = label; $('#rpText').value = ''; setMsg($('#rpMsg'), ''); $('#rpSend').disabled = false; openModal('reportModal');
+  }
+  async function sendReport() {
+    if (!reportCtx) return;
+    const b = $('#rpSend'); b.disabled = true;
+    try { await api('POST', '/api/report', { kind: reportCtx.kind, targetId: reportCtx.id, reason: $('#rpReason').value, text: $('#rpText').value }); setMsg($('#rpMsg'), 'Thank you! Your report was sent to the moderators.', true); }
+    catch (e) { setMsg($('#rpMsg'), e.message); b.disabled = false; }
   }
 
   /* ---------- FRIENDS ---------- */
@@ -516,7 +529,22 @@
 
   /* ---------- ADMIN ---------- */
   const admMsg = (t, ok) => setMsg($('#admMsg'), t, ok);
+  async function loadStorage() {
+    const el = $('#admStorage'); if (!el) return;
+    try {
+      const s = await api('GET', '/api/admin/storage');
+      if (s.mode === 'mongodb') {
+        el.style.color = s.error ? '#c00' : '#2a8a2a';
+        el.textContent = s.error ? 'Autosave ERROR: ' + s.error
+          : 'Autosave ON (MongoDB). Last saved: ' + (s.lastSaveAt ? new Date(s.lastSaveAt).toLocaleTimeString() : 'no changes yet') + '. Backups are not needed.';
+      } else {
+        el.style.color = '#c00';
+        el.textContent = 'Autosave is OFF: data lives on the host disk and is wiped when Render restarts. Set MONGODB_URI in Render Environment.';
+      }
+    } catch (e) { el.textContent = ''; }
+  }
   async function loadAdmin() {
+    loadStorage();
     const q = $('#admQuery').value.trim();
     const users = await api('GET', '/api/admin/users?q=' + encodeURIComponent(q));
     $('#admUsers').innerHTML = users.map((u) =>
@@ -526,6 +554,13 @@
       admMsg('Selected user: ' + r.dataset.name, true);
     }));
     $('#admRankBtn').closest('.box').classList.toggle('hidden', !me.creator);
+    const reports = await api('GET', '/api/admin/reports');
+    $('#admReports').innerHTML = reports.length ? reports.map((r) =>
+      '<tr><td>' + esc(fmtTime(r.time)) + '</td><td>' + esc(r.kind) + ' #' + r.targetId + '</td><td>' + (r.kind === 'user' ? '<a href="#profile/' + r.targetId + '">' + esc(r.label) + '</a>' : esc(r.label)) + '</td><td>' + esc(r.reason) + (r.text ? ': ' + esc(r.text) : '') + '</td><td>' + esc(r.byName) + '</td><td>' +
+      (r.resolved ? '<span class="muted">resolved</span> ' : '<button class="btn small green" data-rres="' + r.id + '" type="button">Resolve</button> ') + '<button class="btn small red" data-rdel="' + r.id + '" type="button">Delete</button></td></tr>').join('') : '<tr><td colspan="6" class="muted">No reports.</td></tr>';
+    $$('#admReports [data-rres],#admReports [data-rdel]').forEach((b) => b.addEventListener('click', async () => {
+      try { await api('POST', '/api/admin/report/resolve', { id: parseInt(b.dataset.rres || b.dataset.rdel, 10), remove: !!b.dataset.rdel }); loadAdmin(); } catch (e) { admMsg(e.message); }
+    }));
     const assets = await api('GET', '/api/admin/assets');
     $('#admItemSelect').innerHTML = assets.map((a) => '<option value="' + a.id + '">' + esc('#' + a.id + ' ' + a.type + ' - ' + a.name) + '</option>').join('');
     $('#admBadgeSelect').innerHTML = Object.keys(cfg.badges).map((k) => '<option value="' + k + '">' + esc(cfg.badges[k].name) + '</option>').join('');
@@ -604,6 +639,11 @@
     $('#catQuery').addEventListener('input', (e) => { clearTimeout(ct); ct = setTimeout(() => { cat.q = e.target.value.trim(); cat.page = 1; loadCatalog().catch((er) => toast(er.message)); }, 250); });
     $('#catSort').addEventListener('change', (e) => { cat.sort = e.target.value; cat.page = 1; loadCatalog().catch((er) => toast(er.message)); });
     $('#imTake').addEventListener('click', takeItem);
+    $('#imReport').addEventListener('click', () => { if (itemCtx) { closeModal('itemModal'); openReport('item', itemCtx.id, itemCtx.name); } });
+    $('#plReport').addEventListener('click', () => { if (placeCtx) { closeModal('placeModal'); openReport('place', placeCtx.id, placeCtx.name); } });
+    $('#thReport').addEventListener('click', () => openReport('post', parseInt(threadId, 10), $('#thTitle').textContent));
+    $('#profReport').addEventListener('click', () => openReport('user', profId, $('#profName').textContent));
+    $('#rpSend').addEventListener('click', sendReport);
 
     $$('.ctab-btn').forEach((b) => b.addEventListener('click', () => {
       $$('.ctab-btn').forEach((x) => x.classList.toggle('active', x === b));
@@ -674,7 +714,7 @@
   /* ---------- Публичный интерфейс для игры ---------- */
   window.OB = {
     api, toast, addTix, refreshMe,
-    token: () => token, me: () => me, rankImg,
+    token: () => token, me: () => me, rankImg, openReport,
     setInGame(v) {
       inGame = v;
       $('#siteHeader').classList.toggle('hidden', v || !me);
@@ -719,7 +759,7 @@
       mouseDown: false, rmb: false, stepT: 0, sendT: 0, killSent: false, colaUntil: 0, padUntil: 0, padV: 0, wasPad: false,
       lastSwingAt: 0, cd: {}, selfChar: null, remotes: new Map(), projs: [], fx: [], walls: new Map(), dyn: [], built: null,
       solids: [], trusses: [], kills: [], speeds: [], ball: null, chatTimer: null, toastTimer: null,
-      walkOverride: null, jumpOverride: null, lua: null, fr: null
+      walkOverride: null, jumpOverride: null, lua: null, fr: null, bodies: [], chips: []
     };
   }
 
@@ -769,6 +809,7 @@
         if (axis === 'y') {
           if (d < 0) { P.y = b.max.y; V.y = 0; G.onGround = true; } else { P.y = b.min.y - PH - 0.001; V.y = 0; }
         } else {
+          if (li && arr[i].body) { arr[i].body.vel[axis] += Math.sign(d) * 8; arr[i].body.asleep = false; }
           const rise = b.max.y - P.y;
           if (rise > 0.001 && rise <= STEP && V.y <= 0.01) {
             const oy = P.y; P.y = b.max.y + 0.002;
@@ -974,8 +1015,9 @@
     const w = { id: d.id, group: g, box }; G.walls.set(d.id, w); G.dyn.push(w);
     Sfx.build(vol(g.position));
   }
-  function removeWall(id) {
+  function removeWall(id, broken) {
     const w = G.walls.get(id); if (!w) return;
+    if (broken) w.group.children.forEach((m) => { const wp = new V3(); m.getWorldPosition(wp); shatterAt(wp, m.material.color.getHex(), 3, 1.0); });
     scene.remove(w.group); w.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
     G.dyn = G.dyn.filter((x) => x !== w); G.walls.delete(id);
   }
@@ -1186,6 +1228,7 @@
       Debris.floorFn = floorAt;
       if (arena) makeBall();
       G.fr = { friends: new Set(), out: new Set(), inc: new Set() }; loadFr();
+      initPhysParts();
       startScripts();
       G.selfChar = new BrickChar(d.self.avatar);
       scene.add(G.selfChar.group);
@@ -1214,12 +1257,12 @@
     s.on('explosion', (d) => {
       if (!G.ready) return;
       const i = G.projs.findIndex((p) => p.id === d.id && p.kind === 'rocket'); if (i >= 0) removeProj(i);
-      const pos = new V3(d.pos[0], d.pos[1], d.pos[2]); boomFx(pos); Sfx.boom(Math.max(0.25, vol(pos)));
+      const pos = new V3(d.pos[0], d.pos[1], d.pos[2]); boomFx(pos); Sfx.boom(Math.max(0.25, vol(pos))); blast(pos);
       const c = new V3(G.pos.x, G.pos.y + 2.5, G.pos.z), dist = c.distanceTo(pos);
       if (dist < 12 && !G.dead) { const dir = c.sub(pos).normalize(); G.vel.addScaledVector(dir, 38 * (1 - dist / 12)); G.onGround = false; G.lungeUntil = performance.now() + 250; }
     });
     s.on('wallBuilt', (d) => { if (G.ready) buildWall(d); });
-    s.on('wallRemoved', (d) => { if (G.ready) removeWall(d.id); });
+    s.on('wallRemoved', (d) => { if (G.ready) removeWall(d.id, !!d.broken); });
     s.on('cola', (d) => { if (!G.ready || d.id === G.id) return; const r = G.remotes.get(d.id); if (r) { r.char.drink(); Sfx.sip(vol(r.pos)); } });
     s.on('chat', (d) => {
       if (!G.ready) return;
@@ -1267,6 +1310,81 @@
     s.on('kicked', (d) => { OB.toast((d && d.reason) || 'You were disconnected.'); Game.stop(true); });
   }
 
+  /* ---------- Физика и разрушение ----------
+     Части с выключенным Anchored в Studio становятся физическими: падают, толкаются, взрываются от ракет и
+     разлетаются на осколки. Это локальная симуляция у каждого игрока. Стены Trowel ломаются ракетами для всех. */
+  const BODY_SHAPES = ['part', 'sphere', 'wedge'];
+  function syncBodyBox(b) { b.box.min.set(b.pos.x - b.h[0], b.pos.y - b.h[1], b.pos.z - b.h[2]); b.box.max.set(b.pos.x + b.h[0], b.pos.y + b.h[1], b.pos.z + b.h[2]); }
+  function initPhysParts() {
+    G.built.objects.forEach((o) => {
+      const p = o.userData.part; if (!p || p.a !== false || !BODY_SHAPES.includes(p.t)) return;
+      o.userData.col.solids.forEach((bx) => { const i = G.solids.indexOf(bx); if (i >= 0) G.solids.splice(i, 1); });
+      const body = { obj: o, part: p, h: p.s.map((v) => v / 2), pos: new V3(p.p[0], p.p[1], p.p[2]), vel: new V3(), box: new THREE.Box3(), slept: 0, asleep: false, ground: false };
+      body.item = { box: body.box, body }; syncBodyBox(body); G.dyn.push(body.item); G.bodies.push(body);
+    });
+  }
+  function bodyHit(b) {
+    const P = b.pos, h = b.h, o = (x) => P.x + h[0] > x.min.x && P.x - h[0] < x.max.x && P.y + h[1] > x.min.y && P.y - h[1] < x.max.y && P.z + h[2] > x.min.z && P.z - h[2] < x.max.z;
+    for (let i = 0; i < G.solids.length; i++) if (o(G.solids[i])) return G.solids[i];
+    for (let i = 0; i < G.dyn.length; i++) if (G.dyn[i].body !== b && o(G.dyn[i].box)) return G.dyn[i].box;
+    return null;
+  }
+  function stepBodies(dt) {
+    for (let bi = G.bodies.length - 1; bi >= 0; bi--) {
+      const b = G.bodies[bi]; if (b.asleep) continue;
+      b.vel.y = Math.max(-120, b.vel.y - 90 * dt); b.ground = false;
+      ['x', 'z', 'y'].forEach((ax, k) => {
+        const d = b.vel[ax] * dt; if (!d) return;
+        b.pos[ax] += d; const hi = ax === 'x' ? 0 : ax === 'y' ? 1 : 2; let hit, g = 0;
+        while ((hit = bodyHit(b)) && g++ < 4) {
+          if (ax === 'y' && d < 0) b.ground = true;
+          b.pos[ax] = d > 0 ? hit.min[ax] - b.h[hi] - 0.001 : hit.max[ax] + b.h[hi] + 0.001;
+          b.vel[ax] = ax === 'y' && Math.abs(b.vel.y) > 12 ? -b.vel.y * 0.25 : 0;
+        }
+      });
+      if (b.ground) { const f = Math.pow(0.03, dt); b.vel.x *= f; b.vel.z *= f; }
+      if (b.ground && b.vel.lengthSq() < 0.5) { b.slept += dt; if (b.slept > 0.6) { b.asleep = true; b.vel.set(0, 0, 0); } } else b.slept = 0;
+      if (b.pos.y < G.voidY) { removeBody(b); continue; }
+      b.obj.position.copy(b.pos); syncBodyBox(b);
+    }
+  }
+  function removeBody(b) {
+    G.bodies.splice(G.bodies.indexOf(b), 1); G.dyn = G.dyn.filter((x) => x !== b.item);
+    G.built.group.remove(b.obj); MapKit.disposeObject(b.obj);
+  }
+  function shatterAt(pos, colorHex, count, size) {
+    for (let i = 0; i < count; i++) {
+      const sz = size * (0.35 + Math.random() * 0.45);
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(sz, sz, sz), new THREE.MeshLambertMaterial({ color: colorHex, flatShading: true, transparent: true }));
+      mesh.position.copy(pos).add(new V3((Math.random() - 0.5) * size, (Math.random() - 0.5) * size, (Math.random() - 0.5) * size));
+      scene.add(mesh);
+      G.chips.push({ mesh, vel: new V3((Math.random() - 0.5) * 36, 10 + Math.random() * 26, (Math.random() - 0.5) * 36), spin: new V3(Math.random() * 8, Math.random() * 8, Math.random() * 8), life: 2.5 + Math.random() * 1.5, age: 0 });
+    }
+  }
+  function updateChips(dt) {
+    for (let i = G.chips.length - 1; i >= 0; i--) {
+      const c = G.chips[i]; c.age += dt;
+      c.vel.y -= 90 * dt; c.mesh.position.addScaledVector(c.vel, dt);
+      c.mesh.rotation.x += c.spin.x * dt; c.mesh.rotation.z += c.spin.z * dt;
+      const fl = floorAt(c.mesh.position.x, c.mesh.position.z);
+      if (c.mesh.position.y < fl + 0.3 && c.vel.y < 0) { c.mesh.position.y = fl + 0.3; c.vel.y *= -0.35; c.vel.x *= 0.6; c.vel.z *= 0.6; }
+      if (c.age > c.life - 0.8) c.mesh.material.opacity = Math.max(0, (c.life - c.age) / 0.8);
+      if (c.age >= c.life) { scene.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh.material.dispose(); G.chips.splice(i, 1); }
+    }
+  }
+  function blast(pos) {
+    G.bodies.slice().forEach((b) => {
+      const d = b.pos.distanceTo(pos); if (d > 18) return;
+      if (d < 8) {
+        const col = parseInt(b.part.c.slice(1), 16);
+        shatterAt(b.pos, col, Math.min(14, 5 + Math.round(b.h[0] * b.h[1] * b.h[2] / 3)), Math.max(0.8, Math.min(2.2, (b.h[0] + b.h[1] + b.h[2]) * 0.5)));
+        removeBody(b); return;
+      }
+      const k = 1 - d / 18, dir = b.pos.clone().sub(pos).normalize();
+      b.vel.addScaledVector(dir, 70 * k); b.vel.y += 28 * k; b.asleep = false;
+    });
+  }
+
   /* ---------- Друзья в игре ---------- */
   function friendState(uid) {
     if (G.fr.friends.has(uid)) return 'friends'; if (G.fr.out.has(uid)) return 'sent'; if (G.fr.inc.has(uid)) return 'received'; return 'none';
@@ -1290,6 +1408,7 @@
     else if (st === 'received') add('Accept friend request', () => act('accept', { id: uid }, 'You and ' + name + ' are now friends!'));
     else if (st === 'sent') add('Request sent', null, true); else add('Already friends', null, true);
     add('View profile', () => window.open('/#profile/' + uid, '_blank'));
+    add('Report player', () => { if (document.pointerLockElement) document.exitPointerLock(); OB.openReport('user', uid, name); });
     rect('gameUI').appendChild(m);
   }
   function showFriendPop(from) {
@@ -1422,6 +1541,7 @@
     if (G.mouseDown && (G.hold === 1 || G.hold === 5)) useGear();
     stepPlayer(dt);
     if (G.lua) { G.lua.rt.step(dt); G.lua.checkTouch(); }
+    stepBodies(dt); updateChips(dt);
     updateRemotes(dt); updateProjs(dt); updateBall(dt); Debris.update(dt);
     updateCamera();
     G.sendT -= dt;
@@ -1438,7 +1558,8 @@
     if (G) {
       G.projs.slice().forEach((_, i, a) => removeProj(a.length - 1 - i));
       G.fx.forEach((f) => { scene && scene.remove(f.mesh); });
-      Array.from(G.walls.keys()).forEach(removeWall);
+      Array.from(G.walls.keys()).forEach((id) => removeWall(id, false));
+      G.chips.forEach((c) => { scene && scene.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh.material.dispose(); });
       G.remotes.forEach((r) => r.char.dispose());
       if (G.selfChar) G.selfChar.dispose();
       if (G.built) MapKit.destroyBuilt(G.built);
