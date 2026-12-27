@@ -187,12 +187,19 @@
     g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r);
     g.closePath();
   }
-  function makeNameSprite(name, color) {
+  function makeNameSprite(name, color, icon) {
     const c = document.createElement('canvas'); c.width = 256; c.height = 40;
     const g = c.getContext('2d');
-    g.font = 'bold 22px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.lineWidth = 5; g.strokeStyle = '#000'; g.strokeText(name, 128, 21);
-    g.fillStyle = color || '#fff'; g.fillText(name, 128, 21);
+    g.font = 'bold 22px Arial, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'left';
+    const IC = 28, GAP = 4;
+    let tw = Math.min(g.measureText(name).width, 210);
+    if (g.measureText(name).width > 210) g.font = 'bold ' + Math.max(12, Math.floor(22 * 210 / g.measureText(name).width)) + 'px Arial, sans-serif';
+    tw = Math.min(g.measureText(name).width, 210);
+    const total = tw + (icon ? IC + GAP : 0), x0 = 128 - total / 2;
+    if (icon) g.drawImage(icon, x0, 6, IC, IC);
+    const tx = x0 + (icon ? IC + GAP : 0);
+    g.lineWidth = 5; g.strokeStyle = '#000'; g.strokeText(name, tx, 21);
+    g.fillStyle = '#fff'; g.fillText(name, tx, 21); // ники не окрашиваются: всегда белые
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
     sp.scale.set(256 / 40, 1, 1); sp.center.set(0.5, 0); sp.renderOrder = 998;
     return sp;
@@ -328,10 +335,19 @@
       n();
     }
 
-    setName(name, color) {
-      if (this.nameSprite) { this.group.remove(this.nameSprite); disposeTree(this.nameSprite); }
-      this.nameSprite = makeNameSprite(String(name || ''), color);
-      this.nameSprite.position.y = 5.8; this.group.add(this.nameSprite);
+    // rank: 'creator' | 'admin' | null — значок рядом с ником (ник всегда белый)
+    setName(name, color, rank) {
+      name = String(name || ''); const tok = this._nameTok = (this._nameTok || 0) + 1;
+      let icon = null;
+      const build = () => {
+        const vis = this.nameSprite ? this.nameSprite.visible : true;
+        if (this.nameSprite) { this.group.remove(this.nameSprite); disposeTree(this.nameSprite); }
+        this.nameSprite = makeNameSprite(name, color, icon);
+        this.nameSprite.visible = vis;
+        this.nameSprite.position.y = 5.8; this.group.add(this.nameSprite);
+      };
+      if (rank && window.Tex) icon = Tex.rankIcon(rank, 56, () => { if (tok === this._nameTok) build(); });
+      build();
     }
     setHolding(slot) {
       this.holding = slot | 0;
