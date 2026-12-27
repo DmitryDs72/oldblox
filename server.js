@@ -86,7 +86,7 @@ let db = null, dirty = false, saveTimer = null;
 function emptyDb() {
   return {
     meta: { nextUserId: 3, nextAssetId: 1, nextPlaceId: 2, nextPostId: 1, bytes: 0, removedBuiltins: [], epicFaceId: null },
-    users: {}, assets: {}, places: {}, posts: [], files: {}, sessions: {}
+    users: {}, assets: {}, places: {}, posts: [], files: {}, sessions: {}, reports: []
   };
 }
 function normalizeDb() {
@@ -95,6 +95,7 @@ function normalizeDb() {
   if (!Array.isArray(db.meta.removedBuiltins)) db.meta.removedBuiltins = [];
   ['users', 'assets', 'places', 'files', 'sessions'].forEach((k) => { if (!db[k] || typeof db[k] !== 'object') db[k] = e[k]; });
   if (!Array.isArray(db.posts)) db.posts = [];
+  if (!Array.isArray(db.reports)) db.reports = [];
   Object.values(db.users).forEach((u) => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.reqIn)) u.reqIn = [];
@@ -148,7 +149,7 @@ function makeMongoStore(col) {
     }
   };
 }
-let mongoStore = null, mongoClient = null;
+let mongoStore = null, mongoClient = null, lastSaveAt = 0, lastSaveErr = '';
 async function initStorage() {
   if (!MONGODB_URI) {
     console.warn('[STORAGE] MONGODB_URI is not set: data is kept in a local file only. ' +
@@ -168,7 +169,7 @@ function persistMongo() {
   savePending = true;
   saving = saving.then(async () => {
     savePending = false;
-    try { await mongoStore.save(db); } catch (e) { console.error('Mongo save failed:', e.message); dirty = true; }
+    try { await mongoStore.save(db); lastSaveAt = Date.now(); lastSaveErr = ''; } catch (e) { console.error('Mongo save failed:', e.message); lastSaveErr = e.message; dirty = true; }
   });
   return saving;
 }
@@ -408,8 +409,8 @@ function statusOf(u) {
 
 function meView(u, req) {
   const base = req ? req.protocol + '://' + req.get('host') : '';
-  const notices = u.notices.splice(0, u.notices.length);
-  if (notices.length) markDirty();
+  if (u.notices.length > 30) { u.notices = u.notices.slice(-30); markDirty(); }
+  const notices = u.notices.slice().reverse(); // только уведомления этого аккаунта, новые сверху
   return {
     id: u.id, username: u.username, creator: u.creator, staff: isStaff(u), rank: rankOf(u), friendRequests: u.reqIn.length,
     tix: u.tix, joinDate: u.joinDate, nickColor: nickColorFor(u),
@@ -673,6 +674,36 @@ app.get('/api/leaderboard', (req, res) => {
   res.json(Object.values(db.users).filter((u) => u.stats.arenaKos > 0 || u.stats.kos > 0)
     .sort((a, b) => b.stats.arenaKos - a.stats.arenaKos || b.stats.kos - a.stats.kos).slice(0, 20)
     .map((u) => ({ id: u.id, username: u.username, rank: rankOf(u), nickColor: nickColorFor(u), kos: u.stats.kos, arenaKos: u.stats.arenaKos, wos: u.stats.wos })));
+});
+
+app.post('/api/me/notices/clear', auth, J, (req, res) => { req.user.notices = []; markDirty(); res.json({ ok: true }); });
+
+/* ---------- Жалобы (reports) ---------- */
+const REPORT_KINDS = ['user', 'item', 'place', 'post'];
+const REPORT_REASONS = ['Inappropriate content', 'Harassment or bullying', 'Cheating or exploiting', 'Scam', 'Spam', 'Other'];
+app.post('/api/report', auth, J, (req, res) => {
+  const b = req.body || {}, u = req.user;
+  if (!REPORT_KINDS.includes(b.kind)) return res.status(400).json({ error: 'Bad report type' });
+  if (!rl('report:' + u.id, 10, 3600000)) return res.status(429).json({ error: 'Too many reports. Try again later.' });
+  const id = parseInt(b.targetId, 10);
+  let label = '';
+  if (b.kind === 'user') { const t = getUser(id); if (!t) return res.status(404).json({ error: 'User not found' }); if (t.id === u.id) return res.status(400).json({ error: 'You cannot report yourself' }); label = t.username; }
+  else if (b.kind === 'item') { const a = db.assets[id]; if (!a) return res.status(404).json({ error: 'Item not found' }); label = a.name; }
+  else if (b.kind === 'place') { const p = db.places[id]; if (!p) return res.status(404).json({ error: 'Place not found' }); label = p.name; }
+  else { const p = db.posts.find((x) => x.id === id); if (!p) return res.status(404).json({ error: 'Thread not found' }); label = p.title; }
+  const reason = REPORT_REASONS.includes(b.reason) ? b.reason : 'Other';
+  if (db.reports.length >= 2000) db.reports.shift();
+  db.reports.push({ id: db.meta.nextReportId = (db.meta.nextReportId || 0) + 1, kind: b.kind, targetId: id, label, reason, text: text(b.text, 500), by: u.id, byName: u.username, time: now(), resolved: false });
+  markDirty(); res.json({ ok: true });
+});
+app.get('/api/admin/reports', adminOnly, (req, res) => {
+  res.json(db.reports.slice().reverse().slice(0, 200));
+});
+app.post('/api/admin/report/resolve', adminOnly, J, (req, res) => {
+  const r = db.reports.find((x) => x.id === parseInt((req.body || {}).id, 10));
+  if (!r) return res.status(404).json({ error: 'Report not found' });
+  if ((req.body || {}).remove) db.reports = db.reports.filter((x) => x !== r); else r.resolved = true;
+  markDirty(); res.json({ ok: true });
 });
 
 /* ---------- Друзья ---------- */
@@ -963,6 +994,9 @@ app.delete('/api/admin/asset/:id', adminOnly, (req, res) => {
   });
   markDirty(); res.json({ ok: true });
 });
+app.get('/api/admin/storage', adminOnly, (req, res) => res.json({
+  mode: MONGODB_URI ? 'mongodb' : 'file', lastSaveAt, error: lastSaveErr, dirty,
+  users: Object.keys(db.users || {}).length }));
 app.get('/api/admin/backup', creatorOnly, (req, res) => {
   saveNow();
   res.setHeader('Content-Type', 'application/json');
@@ -1205,6 +1239,9 @@ io.on('connection', (socket) => {
     if (dist3(p.pos, pos) > 400) return;
     pr.boomed = true;
     emitRoom(room, 'explosion', { id: pr.id, pos });
+    for (const w of Array.from(room.walls.values())) {
+      if (dist3(w.pos, pos) < 12) { clearTimeout(w.timer); room.walls.delete(w.id); emitRoom(room, 'wallRemoved', { id: w.id, broken: true }); }
+    }
     const R = PROJ.rocket.radius;
     for (const t of room.players.values()) {
       if (t.id === p.id || t.dead) continue;
