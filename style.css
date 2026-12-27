@@ -257,3 +257,19 @@ textarea { resize: vertical; }
   .slotName { display: none; }
   #mainNav { order: 3; width: 100%; }
 }
+
+/* ===== ранги, друзья, скрипты ===== */
+.rk { width: 16px; height: 16px; vertical-align: middle; margin-right: 4px; image-rendering: auto; }
+.countBadge { display: inline-block; min-width: 16px; padding: 0 4px; margin-left: 5px; font-size: 11px; line-height: 16px; text-align: center; color: #fff; background: var(--red); border-radius: 8px; }
+#friendPop, #lbMenu { pointer-events: auto; }
+#friendPop { position: absolute; left: 50%; top: 96px; transform: translateX(-50%); z-index: 12; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+#friendPop .fpItem { background: rgba(30, 30, 30, 0.88); color: #fff; padding: 8px 12px; border: 1px solid #fff; font: bold 13px Arial, sans-serif; display: flex; gap: 8px; align-items: center; }
+#friendPop button, #lbMenu button { padding: 4px 9px; font: bold 12px Arial, sans-serif; color: #fff; background: var(--green); border: 1px solid var(--green-d); border-radius: 0; cursor: pointer; }
+#friendPop button.no { background: var(--red); border-color: var(--red-d); }
+#lbMenu { position: fixed; z-index: 14; background: rgba(30, 30, 30, 0.95); border: 1px solid #fff; padding: 6px; display: flex; flex-direction: column; gap: 4px; min-width: 150px; color: #fff; font: 12px Arial, sans-serif; }
+#lbMenu button { text-align: left; background: #444c53; border-color: #222; }
+#lbMenu button:hover { background: var(--teal); }
+#lbBody tr { cursor: pointer; }
+#lbBody tr:hover td { background: rgba(255, 255, 255, 0.12); }
+#chatLog .rk, #lbBody .rk { width: 14px; height: 14px; margin-right: 3px; }
+#chatLog .msgLine b, #lbBody .nameCol { color: #fff; }
