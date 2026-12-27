@@ -12,6 +12,10 @@ const DATA_DIR = process.env.DATA_DIR || __dirname;
 const DB_FILE = path.join(DATA_DIR, 'database.json');
 const MAX_DB_BYTES = 80 * 1024 * 1024; // лимит хранимых файлов (obj/glb/png/jpg)
 const SESSION_MS = 30 * 24 * 3600 * 1000;
+const MONGODB_URI = process.env.MONGODB_URI || '';
+const MONGODB_DB = process.env.MONGODB_DB || 'oldblox';
+// Имена аккаунтов, которым при каждом старте возвращается ранг Creator (только если аккаунт уже существует)
+const CREATOR_NAMES = String(process.env.CREATOR_NAMES || 'Dima').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
 
 const app = express();
 app.set('trust proxy', 1);
@@ -29,7 +33,7 @@ const BRICKCOLORS = [
 ].map((c) => ({ name: c[0], hex: c[1] }));
 const COLOR_SET = new Set(BRICKCOLORS.map((c) => c.hex));
 const MATERIALS = ['plastic', 'smooth', 'wood', 'slate', 'ice', 'neon'];
-const PART_TYPES = ['part', 'sphere', 'wedge', 'spawn', 'truss', 'kill', 'speed', 'tree', 'house'];
+const PART_TYPES = ['part', 'sphere', 'wedge', 'spawn', 'truss', 'kill', 'speed', 'tree', 'house', 'script'];
 const ASSET_TYPES = ['hat', 'face', 'shirt', 'pants', 'tshirt', 'gear'];
 const DEFAULT_COLORS = {
   head: '#f5cd30', torso: '#0d69ac', leftArm: '#f5cd30', rightArm: '#f5cd30', leftLeg: '#a4bd47', rightLeg: '#a4bd47'
@@ -81,34 +85,118 @@ let db = null, dirty = false, saveTimer = null;
 
 function emptyDb() {
   return {
-    meta: { nextUserId: 3, nextAssetId: 1, nextPlaceId: 2, nextPostId: 1, bytes: 0 },
+    meta: { nextUserId: 3, nextAssetId: 1, nextPlaceId: 2, nextPostId: 1, bytes: 0, removedBuiltins: [], epicFaceId: null },
     users: {}, assets: {}, places: {}, posts: [], files: {}, sessions: {}
   };
 }
 function normalizeDb() {
   const e = emptyDb();
   db.meta = Object.assign(e.meta, db.meta || {});
+  if (!Array.isArray(db.meta.removedBuiltins)) db.meta.removedBuiltins = [];
   ['users', 'assets', 'places', 'files', 'sessions'].forEach((k) => { if (!db[k] || typeof db[k] !== 'object') db[k] = e[k]; });
   if (!Array.isArray(db.posts)) db.posts = [];
+  Object.values(db.users).forEach((u) => {
+    if (!Array.isArray(u.friends)) u.friends = [];
+    if (!Array.isArray(u.reqIn)) u.reqIn = [];
+    if (!Array.isArray(u.reqOut)) u.reqOut = [];
+    u.admin = !!u.admin;
+  });
   let bytes = 0;
   for (const id in db.files) bytes += (db.files[id].b64 || '').length * 0.75;
   db.meta.bytes = Math.floor(bytes);
 }
+
+/* ---------- Хранилище: локальный файл + (необязательно) MongoDB Atlas ----------
+   На бесплатном Render диск стирается при каждом засыпании/перезапуске.
+   Если задана переменная MONGODB_URI, база хранится в MongoDB и переживает любые перезапуски. */
+const CHUNK = 2500000;
+function makeMongoStore(col) {
+  const savedFiles = new Set();
+  return {
+    async load() {
+      const meta = await col.findOne({ _id: 'meta' });
+      if (!meta) return null;
+      const parts = [];
+      for (let i = 0; i < meta.chunks; i++) {
+        const c = await col.findOne({ _id: 'core:' + meta.version + ':' + i });
+        if (!c) throw new Error('Missing chunk ' + i);
+        parts.push(c.data);
+      }
+      const obj = JSON.parse(parts.join(''));
+      obj.files = {};
+      const cur = col.find({ _id: { $regex: '^file:' } });
+      for await (const d of cur) { obj.files[d._id.slice(5)] = { mime: d.mime, b64: d.b64 }; savedFiles.add(d._id.slice(5)); }
+      return obj;
+    },
+    async resetFiles() { await col.deleteMany({ _id: { $regex: '^file:' } }); savedFiles.clear(); },
+    async save(data) {
+      const files = data.files || {};
+      const core = JSON.stringify(Object.assign({}, data, { files: {} }));
+      const version = Date.now(), n = Math.max(1, Math.ceil(core.length / CHUNK));
+      for (let i = 0; i < n; i++) await col.replaceOne({ _id: 'core:' + version + ':' + i }, { _id: 'core:' + version + ':' + i, data: core.slice(i * CHUNK, (i + 1) * CHUNK) }, { upsert: true });
+      for (const id of Object.keys(files)) {
+        if (savedFiles.has(id)) continue;
+        await col.replaceOne({ _id: 'file:' + id }, { _id: 'file:' + id, mime: files[id].mime, b64: files[id].b64 }, { upsert: true });
+        savedFiles.add(id);
+      }
+      const prev = await col.findOne({ _id: 'meta' });
+      await col.replaceOne({ _id: 'meta' }, { _id: 'meta', chunks: n, version }, { upsert: true });
+      if (prev) await col.deleteMany({ _id: { $regex: '^core:' + prev.version + ':' } });
+      for (const id of Array.from(savedFiles)) {
+        if (!files[id]) { await col.deleteOne({ _id: 'file:' + id }); savedFiles.delete(id); }
+      }
+    }
+  };
+}
+let mongoStore = null, mongoClient = null;
+async function initStorage() {
+  if (!MONGODB_URI) {
+    console.warn('[STORAGE] MONGODB_URI is not set: data is kept in a local file only. ' +
+      'On free Render hosting this file is erased on every restart or sleep (accounts, items and places will be lost).');
+    return;
+  }
+  const { MongoClient } = require('mongodb');
+  mongoClient = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 15000 });
+  await mongoClient.connect();
+  mongoStore = makeMongoStore(mongoClient.db(MONGODB_DB).collection('state'));
+  console.log('[STORAGE] Connected to MongoDB, database "' + MONGODB_DB + '".');
+}
+let saving = Promise.resolve(), savePending = false;
+function persistMongo() {
+  if (!mongoStore) return Promise.resolve();
+  if (savePending) return saving;
+  savePending = true;
+  saving = saving.then(async () => {
+    savePending = false;
+    try { await mongoStore.save(db); } catch (e) { console.error('Mongo save failed:', e.message); dirty = true; }
+  });
+  return saving;
+}
 function saveNow() {
   clearTimeout(saveTimer); saveTimer = null; dirty = false;
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = DB_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(db));
-    fs.renameSync(tmp, DB_FILE);
-  } catch (e) { console.error('DB save failed:', e.message); dirty = true; }
+  if (!MONGODB_URI) {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      const tmp = DB_FILE + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(db));
+      fs.renameSync(tmp, DB_FILE);
+    } catch (e) { console.error('DB save failed:', e.message); dirty = true; }
+    return Promise.resolve();
+  }
+  return persistMongo();
 }
 function markDirty() {
   dirty = true;
-  if (!saveTimer) saveTimer = setTimeout(saveNow, 2000);
+  if (!saveTimer) saveTimer = setTimeout(saveNow, MONGODB_URI ? 4000 : 2000);
 }
 setInterval(() => { if (dirty) saveNow(); }, 30000);
-function shutdown() { try { saveNow(); } catch (e) { /* ignore */ } process.exit(0); }
+let closing = false;
+async function shutdown() {
+  if (closing) return; closing = true;
+  const t = setTimeout(() => process.exit(0), 9000);
+  try { await saveNow(); if (mongoClient) await mongoClient.close(); } catch (e) { /* ignore */ }
+  clearTimeout(t); process.exit(0);
+}
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
@@ -145,7 +233,9 @@ function findUser(q) {
   const l = q.toLowerCase();
   return Object.values(db.users).find((u) => u.usernameLower === l) || null;
 }
-const nickColorFor = (u) => (u.creator ? CREATOR_COLOR : NICK_COLORS[u.id % NICK_COLORS.length]);
+const nickColorFor = () => '#ffffff'; // ники не окрашиваются; ранг показывается значком
+const isStaff = (u) => !!(u && (u.creator || u.admin));
+const rankOf = (u) => (u.creator ? 'creator' : (u.admin ? 'admin' : null));
 
 /* =====================================================================
    КАТАЛОГ / АССЕТЫ
@@ -178,6 +268,8 @@ function defaultFaceId() {
   return a ? a.id : null;
 }
 function assetByBuiltin(key) { return Object.values(db.assets).find((x) => x.builtin === key) || null; }
+// Epic Face, выданный админом через панель (иначе — встроенная заглушка)
+function epicAsset() { return (db.meta.epicFaceId && db.assets[db.meta.epicFaceId] && db.files[db.meta.epicFaceId]) ? db.assets[db.meta.epicFaceId] : null; }
 
 function sniffImage(buf) {
   if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
@@ -233,14 +325,14 @@ function giveItem(u, assetId) {
 function accountAgeDays(u) { return Math.floor((now() - u.joinDate) / 86400000) + (u.vetOffsetDays || 0); }
 function refreshBadges(u) {
   const out = [];
-  if (u.creator && awardBadge(u, 'admin')) out.push('admin');
+  if (isStaff(u) && awardBadge(u, 'admin')) out.push('admin');
   if (accountAgeDays(u) >= 365 && awardBadge(u, 'veteran')) out.push('veteran');
   return out;
 }
 function checkInviter(ref) {
   if (!ref || ref.referrals.length < 3 || hasBadge(ref, 'inviter')) return;
   awardBadge(ref, 'inviter');
-  const epic = assetByBuiltin('face_epic');
+  const epic = (db.meta.epicFaceId && db.assets[db.meta.epicFaceId]) || assetByBuiltin('face_epic');
   if (epic && giveItem(ref, epic.id)) ref.notices.push({ text: 'You received the exclusive Epic Face!', time: now() });
 }
 function claimDaily(u) {
@@ -254,7 +346,7 @@ function newUser(username, passHash, salt, opts) {
   const faceId = defaultFaceId();
   const u = {
     id, username, usernameLower: username.toLowerCase(), passHash, salt, joinDate: opts.joinDate || now(),
-    creator: !!opts.creator, tix: 0, lastDaily: '', refBy: opts.refBy || null, referrals: [],
+    creator: !!opts.creator, admin: false, friends: [], reqIn: [], reqOut: [], tix: 0, lastDaily: '', refBy: opts.refBy || null, referrals: [],
     inventory: faceId ? [faceId] : [],
     avatar: { colors: Object.assign({}, DEFAULT_COLORS), hats: [], face: faceId, shirt: null, pants: null, tshirt: null, capDir: 'front' },
     badges: [], notices: [], stats: { kos: 0, wos: 0, arenaKos: 0 }, blurb: '', wall: [], vetOffsetDays: 0,
@@ -299,6 +391,9 @@ function optAuth(req, res, next) {
   const u = userFromToken(tokenOf(req)); if (u) u.lastSeen = now(); req.user = u; next();
 }
 function adminOnly(req, res, next) {
+  auth(req, res, () => (isStaff(req.user) ? next() : res.status(403).json({ error: 'Staff only' })));
+}
+function creatorOnly(req, res, next) {
   auth(req, res, () => (req.user.creator ? next() : res.status(403).json({ error: 'Creator only' })));
 }
 
@@ -316,8 +411,8 @@ function meView(u, req) {
   const notices = u.notices.splice(0, u.notices.length);
   if (notices.length) markDirty();
   return {
-    id: u.id, username: u.username, creator: u.creator, tix: u.tix, joinDate: u.joinDate,
-    nickColor: nickColorFor(u),
+    id: u.id, username: u.username, creator: u.creator, staff: isStaff(u), rank: rankOf(u), friendRequests: u.reqIn.length,
+    tix: u.tix, joinDate: u.joinDate, nickColor: nickColorFor(u),
     badges: u.badges, avatar: u.avatar, avatarRender: renderAvatar(u),
     inventory: u.inventory.map((id) => db.assets[id]).filter(Boolean).map(assetSummary),
     refUrl: base + '/?ref=' + u.id, referrals: u.referrals.length, blurb: u.blurb, notices
@@ -326,10 +421,19 @@ function meView(u, req) {
 function placeVisitsOf(u) {
   return Object.values(db.places).filter((p) => p.creatorId === u.id).reduce((s, p) => s + (p.visits || 0), 0);
 }
-function publicProfile(u) {
+function friendStateFor(viewer, u) {
+  if (!viewer) return null;
+  if (viewer.id === u.id) return 'self';
+  if (viewer.friends.includes(u.id)) return 'friends';
+  if (viewer.reqOut.includes(u.id)) return 'sent';
+  if (viewer.reqIn.includes(u.id)) return 'received';
+  return 'none';
+}
+function publicProfile(u, viewer) {
   const st = statusOf(u);
   return {
-    id: u.id, username: u.username, creator: u.creator, joinDate: u.joinDate, nickColor: nickColorFor(u),
+    id: u.id, username: u.username, creator: u.creator, rank: rankOf(u), friendState: friendStateFor(viewer, u), friendCount: u.friends.length,
+    joinDate: u.joinDate, nickColor: nickColorFor(u),
     status: st.status, placeId: st.placeId || null,
     avatarRender: renderAvatar(u), badges: u.badges.map((b) => ({ key: b.key, time: b.time })),
     stats: { kos: u.stats.kos, wos: u.stats.wos, arenaKos: u.stats.arenaKos, placeVisits: placeVisitsOf(u) },
@@ -347,7 +451,7 @@ function publicProfile(u) {
 function sanitizeMap(m) {
   if (!m || typeof m !== 'object' || !Array.isArray(m.parts)) return null;
   if (JSON.stringify(m).length > 600000) return null;
-  const parts = [];
+  const parts = []; let scripts = 0;
   const v3 = (a, lo, hi, d) => (Array.isArray(a) ? [0, 1, 2].map((i) => clampNum(a[i], lo, hi, d[i])) : d);
   for (const p of m.parts.slice(0, 1500)) {
     if (!p || !PART_TYPES.includes(p.t)) continue;
@@ -357,11 +461,12 @@ function sanitizeMap(m) {
       m: MATERIALS.includes(p.m) ? p.m : 'plastic', a: p.a !== false
     };
     if (p.t === 'speed') o.v = clampNum(p.v, 20, 120, 50);
+    if (p.t === 'script') { if (++scripts > 40) continue; o.src = String(p.src == null ? '' : p.src).slice(0, 20000); }
     parts.push(o);
   }
   const sky = ['day', 'dusk', 'night'].includes(m.sky) ? m.sky : 'day';
   const spawns = parts.filter((p) => p.t === 'spawn').map((p) => [p.p[0], p.p[1] + p.s[1] / 2 + 3, p.p[2]]);
-  let minY = 0; parts.forEach((p) => { minY = Math.min(minY, p.p[1] - p.s[1] / 2); });
+  let minY = 0; parts.forEach((p) => { if (p.t !== 'script') minY = Math.min(minY, p.p[1] - p.s[1] / 2); });
   return { map: { parts, sky }, spawns: spawns.length ? spawns : [[0, 10, 0]], voidY: Math.max(-2500, minY - 60) };
 }
 
@@ -378,7 +483,7 @@ async function seed() {
   // каталог — до пользователей, чтобы defaultFaceId существовал
   const staging = { creatorId: 2 };
   for (const b of BUILTIN) {
-    if (!assetByBuiltin(b.key)) {
+    if (!assetByBuiltin(b.key) && !db.meta.removedBuiltins.includes(b.key)) {
       createAsset(Object.assign({}, staging, { type: b.type, name: b.name, desc: b.desc || 'Official OLDBLOX item.', price: b.price, builtin: b.key, offsale: b.offsale }));
     }
   }
@@ -396,6 +501,7 @@ async function seed() {
   };
   const b = await mk(1, 'Builderman', bPw, true, !!process.env.BUILDERMAN_PASSWORD);
   await mk(2, 'OLDBLOX', oPw, false, !!process.env.OLDBLOX_PASSWORD);
+  Object.values(db.users).forEach((x) => { if (CREATOR_NAMES.includes(x.usernameLower)) x.creator = true; refreshBadges(x); });
   refreshBadges(b);
   if (db.meta.nextUserId < 3) db.meta.nextUserId = 3;
   if (!db.places[ARENA_ID]) {
@@ -410,15 +516,23 @@ async function seed() {
   markDirty();
 }
 
-function loadDb() {
+function loadDbFile() {
   try {
-    if (fs.existsSync(DB_FILE)) db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    if (fs.existsSync(DB_FILE)) return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
   } catch (e) {
     console.error('DB load failed:', e.message);
     try { fs.copyFileSync(DB_FILE, DB_FILE + '.corrupt-' + Date.now()); } catch (_) { /* ignore */ }
-    db = null;
   }
-  if (!db) db = emptyDb();
+  return null;
+}
+async function loadDb() {
+  let loaded = null;
+  if (mongoStore) {
+    loaded = await mongoStore.load();
+    if (loaded) console.log('[STORAGE] Database loaded from MongoDB (' + Object.keys(loaded.users || {}).length + ' users).');
+    else { loaded = loadDbFile(); if (loaded) console.log('[STORAGE] Migrating local database.json to MongoDB.'); }
+  } else loaded = loadDbFile();
+  db = loaded || emptyDb();
   normalizeDb();
 }
 
@@ -438,7 +552,7 @@ const JHUGE = express.json({ limit: '100mb' });
 
 app.get('/health', (req, res) => res.send('ok'));
 app.get('/api/config', (req, res) => {
-  res.json({ brickColors: BRICKCOLORS, materials: MATERIALS, partTypes: PART_TYPES, assetTypes: ASSET_TYPES, badges: BADGES, dailyTix: 10, koTix: 5, arenaId: ARENA_ID });
+  res.json({ brickColors: BRICKCOLORS, materials: MATERIALS, partTypes: PART_TYPES, assetTypes: ASSET_TYPES, badges: BADGES, dailyTix: 10, koTix: 5, arenaId: ARENA_ID, epicFaceId: (epicAsset() || {}).id || null, creatorIcon: !!epicAsset() });
 });
 
 /* ---------- Аккаунты ---------- */
@@ -529,7 +643,7 @@ app.get('/api/user/:id', optAuth, (req, res) => {
   const u = getUser(req.params.id);
   if (!u) return res.status(404).json({ error: 'User not found' });
   refreshBadges(u);
-  res.json(publicProfile(u));
+  res.json(publicProfile(u, req.user));
 });
 app.post('/api/user/:id/wall', auth, J, (req, res) => {
   const t = getUser(req.params.id);
@@ -551,14 +665,65 @@ app.get('/api/people', optAuth, (req, res) => {
   res.json({
     total, page, per,
     users: list.slice((page - 1) * per, page * per).map((u) => ({
-      id: u.id, username: u.username, creator: u.creator, nickColor: nickColorFor(u), status: statusOf(u).status, joinDate: u.joinDate
+      id: u.id, username: u.username, creator: u.creator, rank: rankOf(u), nickColor: nickColorFor(u), status: statusOf(u).status, joinDate: u.joinDate
     }))
   });
 });
 app.get('/api/leaderboard', (req, res) => {
   res.json(Object.values(db.users).filter((u) => u.stats.arenaKos > 0 || u.stats.kos > 0)
     .sort((a, b) => b.stats.arenaKos - a.stats.arenaKos || b.stats.kos - a.stats.kos).slice(0, 20)
-    .map((u) => ({ id: u.id, username: u.username, nickColor: nickColorFor(u), kos: u.stats.kos, arenaKos: u.stats.arenaKos, wos: u.stats.wos })));
+    .map((u) => ({ id: u.id, username: u.username, rank: rankOf(u), nickColor: nickColorFor(u), kos: u.stats.kos, arenaKos: u.stats.arenaKos, wos: u.stats.wos })));
+});
+
+/* ---------- Друзья ---------- */
+function notifyUser(uid, ev, data) { const o = onlineUsers.get(uid); if (o) io.to(o.socketId).emit(ev, data); }
+function friendView(u) { const st = statusOf(u); return { id: u.id, username: u.username, rank: rankOf(u), status: st.status, placeId: st.placeId || null }; }
+const without = (arr, id) => arr.filter((x) => x !== id);
+function makeFriends(a, b) {
+  a.reqIn = without(a.reqIn, b.id); a.reqOut = without(a.reqOut, b.id); b.reqIn = without(b.reqIn, a.id); b.reqOut = without(b.reqOut, a.id);
+  if (!a.friends.includes(b.id)) a.friends.push(b.id);
+  if (!b.friends.includes(a.id)) b.friends.push(a.id);
+  a.notices.push({ text: 'You and ' + b.username + ' are now friends!', time: now() });
+  b.notices.push({ text: 'You and ' + a.username + ' are now friends!', time: now() });
+  markDirty(); notifyUser(a.id, 'friendUpdate', { with: b.username }); notifyUser(b.id, 'friendUpdate', { with: a.username });
+}
+app.get('/api/friends', auth, (req, res) => {
+  const u = req.user, list = (ids) => ids.map(getUser).filter(Boolean).map(friendView);
+  res.json({ friends: list(u.friends), incoming: list(u.reqIn), outgoing: list(u.reqOut) });
+});
+app.post('/api/friends/request', auth, J, (req, res) => {
+  const u = req.user, t = findUser((req.body || {}).target);
+  if (!t) return res.status(404).json({ error: 'User not found' });
+  if (t.id === u.id) return res.status(400).json({ error: 'You cannot add yourself' });
+  if (u.friends.includes(t.id)) return res.status(400).json({ error: 'You are already friends' });
+  if (u.reqOut.includes(t.id)) return res.status(400).json({ error: 'Request already sent' });
+  if (!rl('freq:' + u.id, 20, 3600000)) return res.status(429).json({ error: 'Too many requests. Try later.' });
+  if (u.reqIn.includes(t.id)) { makeFriends(u, t); return res.json({ ok: true, state: 'friends' }); }
+  if (u.friends.length >= 200 || t.friends.length >= 200 || t.reqIn.length >= 100) return res.status(400).json({ error: 'Friend limit reached' });
+  u.reqOut.push(t.id); t.reqIn.push(u.id);
+  t.notices.push({ text: u.username + ' sent you a friend request!', time: now() });
+  markDirty(); notifyUser(t.id, 'friendRequest', { from: friendView(u) });
+  res.json({ ok: true, state: 'sent' });
+});
+app.post('/api/friends/accept', auth, J, (req, res) => {
+  const u = req.user, t = getUser((req.body || {}).id);
+  if (!t || !u.reqIn.includes(t.id)) return res.status(404).json({ error: 'No such request' });
+  makeFriends(u, t); res.json({ ok: true });
+});
+app.post('/api/friends/decline', auth, J, (req, res) => {
+  const u = req.user, t = getUser((req.body || {}).id);
+  if (!t) return res.status(404).json({ error: 'User not found' });
+  u.reqIn = without(u.reqIn, t.id); t.reqOut = without(t.reqOut, u.id); markDirty(); res.json({ ok: true });
+});
+app.post('/api/friends/cancel', auth, J, (req, res) => {
+  const u = req.user, t = getUser((req.body || {}).id);
+  if (!t) return res.status(404).json({ error: 'User not found' });
+  u.reqOut = without(u.reqOut, t.id); t.reqIn = without(t.reqIn, u.id); markDirty(); res.json({ ok: true });
+});
+app.post('/api/friends/remove', auth, J, (req, res) => {
+  const u = req.user, t = getUser((req.body || {}).id);
+  if (!t) return res.status(404).json({ error: 'User not found' });
+  u.friends = without(u.friends, t.id); t.friends = without(t.friends, u.id); markDirty(); res.json({ ok: true });
 });
 
 /* ---------- Каталог ---------- */
@@ -581,7 +746,7 @@ app.get('/api/catalog', optAuth, (req, res) => {
 });
 app.get('/api/asset/:id', optAuth, (req, res) => {
   const a = db.assets[req.params.id];
-  if (!a || (a.offsale && !(req.user && (req.user.creator || req.user.inventory.includes(a.id))))) return res.status(404).json({ error: 'Not found' });
+  if (!a || (a.offsale && !(req.user && (isStaff(req.user) || req.user.inventory.includes(a.id))))) return res.status(404).json({ error: 'Not found' });
   res.json(Object.assign(assetSummary(a), { owned: !!(req.user && req.user.inventory.includes(a.id)) }));
 });
 app.get('/asset/:id/file', (req, res) => {
@@ -627,8 +792,9 @@ function handleUpload(req, res, asAdmin) {
   const creatorId = asAdmin ? ((findUser(b.asAccount) || u).id) : u.id;
   const a = createAsset({
     type, name: b.name, desc: b.desc, creatorId, price: asAdmin ? b.price : Math.min(clampNum(b.price, 0, 100, 0), 100),
-    fileType: info.ext, mime: info.mime, buf, config, offsale: asAdmin ? !!b.offsale : false
+    fileType: info.ext, mime: info.mime, buf, config, offsale: asAdmin ? (!!b.offsale || (!!b.rewardEpic && type === 'face')) : false
   });
+  if (asAdmin && b.rewardEpic && type === 'face') { db.meta.epicFaceId = a.id; markDirty(); }
   const owner = getUser(creatorId); if (owner && !owner.inventory.includes(a.id)) owner.inventory.push(a.id);
   res.json({ ok: true, item: assetSummary(a) });
 }
@@ -656,7 +822,7 @@ app.get('/api/places/:id', (req, res) => {
 app.get('/api/places/:id/map', auth, (req, res) => {
   const p = db.places[req.params.id];
   if (!p || p.builtinMap) return res.status(404).json({ error: 'No editable map' });
-  if (p.creatorId !== req.user.id && !req.user.creator) return res.status(403).json({ error: 'Not your place' });
+  if (p.creatorId !== req.user.id && !isStaff(req.user)) return res.status(403).json({ error: 'Not your place' });
   res.json({ id: p.id, name: p.name, desc: p.desc, map: p.map });
 });
 app.get('/api/myplaces', auth, (req, res) => {
@@ -671,10 +837,10 @@ app.post('/api/places', auth, JMED, (req, res) => {
   if (!name) return res.status(400).json({ error: 'Place name is required' });
   let p = b.id ? db.places[b.id] : null;
   if (p) {
-    if (p.builtinMap || (p.creatorId !== u.id && !u.creator)) return res.status(403).json({ error: 'You cannot edit this place' });
+    if (p.builtinMap || (p.creatorId !== u.id && !isStaff(u))) return res.status(403).json({ error: 'You cannot edit this place' });
   } else {
     const mine = Object.values(db.places).filter((x) => x.creatorId === u.id).length;
-    if (mine >= 10 && !u.creator) return res.status(400).json({ error: 'Place limit reached (10)' });
+    if (mine >= 10 && !isStaff(u)) return res.status(400).json({ error: 'Place limit reached (10)' });
     p = { id: db.meta.nextPlaceId++, creatorId: u.id, created: now(), visits: 0, builtinMap: null, official: false };
     db.places[p.id] = p;
   }
@@ -684,7 +850,7 @@ app.post('/api/places', auth, JMED, (req, res) => {
 app.delete('/api/places/:id', auth, (req, res) => {
   const p = db.places[req.params.id];
   if (!p || p.id === ARENA_ID) return res.status(404).json({ error: 'Not found' });
-  if (p.creatorId !== req.user.id && !req.user.creator) return res.status(403).json({ error: 'Not your place' });
+  if (p.creatorId !== req.user.id && !isStaff(req.user)) return res.status(403).json({ error: 'Not your place' });
   delete db.places[p.id]; markDirty(); res.json({ ok: true });
 });
 
@@ -734,9 +900,20 @@ app.get('/api/admin/users', adminOnly, (req, res) => {
   let list = Object.values(db.users);
   if (q) list = list.filter((u) => u.usernameLower.includes(q) || String(u.id) === q.replace('#', ''));
   res.json(list.slice(0, 100).map((u) => ({
-    id: u.id, username: u.username, tix: u.tix, creator: u.creator, joinDate: u.joinDate, days: accountAgeDays(u),
+    id: u.id, username: u.username, tix: u.tix, creator: u.creator, rank: rankOf(u), joinDate: u.joinDate, days: accountAgeDays(u),
     referrals: u.referrals.length, badges: u.badges.map((b) => b.key)
   })));
+});
+app.post('/api/admin/set-rank', creatorOnly, J, (req, res) => {
+  const b = req.body || {}, t = findUser(b.target);
+  if (!t) return res.status(404).json({ error: 'User not found' });
+  if (t.id === 1) return res.status(400).json({ error: 'Builderman is always Creator' });
+  const r = String(b.rank || '');
+  if (!['creator', 'admin', 'user'].includes(r)) return res.status(400).json({ error: 'Rank must be creator, admin or user' });
+  t.creator = r === 'creator'; t.admin = r === 'admin';
+  if (r !== 'user') awardBadge(t, 'admin');
+  t.notices.push({ text: 'Your rank is now: ' + (r === 'user' ? 'Member' : r) + '.', time: now() });
+  markDirty(); res.json({ ok: true, rank: rankOf(t) });
 });
 app.post('/api/admin/give-tix', adminOnly, J, (req, res) => {
   const b = req.body || {}, t = findUser(b.target);
@@ -773,7 +950,9 @@ app.get('/api/admin/assets', adminOnly, (req, res) => {
 app.delete('/api/admin/asset/:id', adminOnly, (req, res) => {
   const a = db.assets[req.params.id];
   if (!a) return res.status(404).json({ error: 'Not found' });
-  if (a.builtin) return res.status(400).json({ error: 'Built-in items cannot be deleted (use offsale)' });
+  if (a.builtin === 'face_default') return res.status(400).json({ error: 'The default face is required and cannot be deleted' });
+  if (a.builtin && !db.meta.removedBuiltins.includes(a.builtin)) db.meta.removedBuiltins.push(a.builtin);
+  if (db.meta.epicFaceId === a.id) db.meta.epicFaceId = null;
   if (db.files[a.id]) { db.meta.bytes -= Math.floor(db.files[a.id].b64.length * 0.75); delete db.files[a.id]; }
   delete db.assets[a.id];
   Object.values(db.users).forEach((u) => {
@@ -784,13 +963,13 @@ app.delete('/api/admin/asset/:id', adminOnly, (req, res) => {
   });
   markDirty(); res.json({ ok: true });
 });
-app.get('/api/admin/backup', adminOnly, (req, res) => {
+app.get('/api/admin/backup', creatorOnly, (req, res) => {
   saveNow();
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Content-Disposition', 'attachment; filename="oldblox-backup-' + todayKey() + '.json"');
   res.end(JSON.stringify(db));
 });
-app.post('/api/admin/restore', adminOnly, JHUGE, async (req, res) => {
+app.post('/api/admin/restore', creatorOnly, JHUGE, async (req, res) => {
   try {
     const nd = req.body;
     if (!nd || typeof nd !== 'object' || !nd.users || !nd.users['1'] || !nd.meta || !nd.assets) {
@@ -799,7 +978,7 @@ app.post('/api/admin/restore', adminOnly, JHUGE, async (req, res) => {
     const keepSessions = db.sessions;
     db = nd; normalizeDb();
     db.sessions = Object.assign({}, db.sessions, keepSessions);
-    await seed(); saveNow();
+    await seed(); if (mongoStore) await mongoStore.resetFiles(); await saveNow();
     res.json({ ok: true, users: Object.keys(db.users).length, assets: Object.keys(db.assets).length, places: Object.keys(db.places).length });
   } catch (e) { console.error(e); res.status(500).json({ error: 'Restore failed' }); }
 });
@@ -839,13 +1018,13 @@ const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 function publicPlayer(p) {
   return {
-    id: p.id, uid: p.uid, name: p.name, nickColor: p.nickColor, creator: p.creator, avatar: p.avatar,
+    id: p.id, uid: p.uid, name: p.name, nickColor: p.nickColor, creator: p.creator, rank: p.rank, avatar: p.avatar,
     pos: p.pos, rot: p.rot, anim: p.anim, hold: p.hold, hp: p.hp, dead: p.dead, tix: p.user.tix, kos: p.kos, wos: p.wos
   };
 }
 function leaderboard(room) {
   return [...room.players.values()]
-    .map((p) => ({ id: p.id, uid: p.uid, name: p.name, nickColor: p.nickColor, tix: p.user.tix, kos: p.kos, wos: p.wos }))
+    .map((p) => ({ id: p.id, uid: p.uid, name: p.name, rank: p.rank, nickColor: p.nickColor, tix: p.user.tix, kos: p.kos, wos: p.wos }))
     .sort((a, b) => b.kos - a.kos || b.tix - a.tix);
 }
 const sendBoard = (room) => emitRoom(room, 'leaderboard', leaderboard(room));
@@ -938,7 +1117,7 @@ io.on('connection', (socket) => {
     room.voidY = typeof place.voidY === 'number' ? place.voidY : -50;
     const sp = room.spawns[Math.floor(Math.random() * room.spawns.length)];
     const p = {
-      id: socket.id, uid: user.id, user, name: user.username, nickColor: nickColorFor(user), creator: user.creator,
+      id: socket.id, uid: user.id, user, name: user.username, nickColor: nickColorFor(user), creator: user.creator, rank: rankOf(user),
       avatar: renderAvatar(user), pos: [sp[0], sp[1], sp[2]], rot: 0, anim: 'idle', hold: 0,
       hp: MAX_HP, dead: false, kos: 0, wos: 0, cd: {}, respawnTimer: null, lastState: 0
     };
@@ -1062,7 +1241,7 @@ io.on('connection', (socket) => {
     const c = ctx(); if (!c) return;
     const { room, p } = c, msg = line(t, 100);
     if (!msg || !cooldownOk(p, 'chat', CD.chat)) return;
-    emitRoom(room, 'chat', { id: p.id, uid: p.uid, name: p.name, nickColor: p.nickColor, text: msg });
+    emitRoom(room, 'chat', { id: p.id, uid: p.uid, name: p.name, rank: p.rank, nickColor: p.nickColor, text: msg });
   });
 
   socket.on('disconnect', () => leaveRoom(socket));
@@ -1073,8 +1252,10 @@ setInterval(() => { rooms.forEach((r) => { if (r.players.size) sendBoard(r); });
 /* =====================================================================
    СТАРТ
 ===================================================================== */
-loadDb();
-seed().then(() => {
-  saveNow();
+(async () => {
+  await initStorage();
+  await loadDb();
+  await seed();
+  await saveNow();
   server.listen(PORT, () => console.log('OLDBLOX server on port ' + PORT));
-}).catch((e) => { console.error('Boot failed', e); process.exit(1); });
+})().catch((e) => { console.error('Boot failed', e); process.exit(1); });
