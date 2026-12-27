@@ -298,6 +298,7 @@
           <div class="kv"><span>Wipeouts</span><b id="profWos">0</b></div>
           <div class="kv"><span>Friends</span><b id="profFriends">0</b></div>
           <button id="profFriendBtn" class="btn orange block hidden" type="button">Add friend</button>
+          <button id="profReport" class="btn red small block hidden" type="button">Report user</button>
           <div id="profFriendMsg" class="msg"></div>
         </div>
       </div>
@@ -353,6 +354,7 @@
           <textarea id="thReplyBody" rows="3" maxlength="1500" placeholder="Write a reply..."></textarea>
           <button id="thReplyBtn" class="btn green" type="button">Reply</button>
           <button id="thDelete" class="btn red small hidden" type="button">Delete thread</button>
+          <button id="thReport" class="btn small" type="button">Report thread</button>
         </div>
       </div>
     </div>
@@ -387,6 +389,10 @@
           <button id="admBadgeBtn" class="btn green" type="button">Give</button>
         </div>
       </div>
+      <div class="box">
+        <div class="boxTitle">Reports</div>
+        <div class="boxBody"><table class="tbl"><thead><tr><th>Date</th><th>Type</th><th>Target</th><th>Reason</th><th>From</th><th></th></tr></thead><tbody id="admReports"></tbody></table></div>
+      </div>
       <div class="box w420">
         <div class="boxTitle">Set rank (Creator only)</div>
         <div class="boxBody">
@@ -420,6 +426,7 @@
       <div class="box w420">
         <div class="boxTitle">Database backup</div>
         <div class="boxBody">
+          <p id="admStorage" class="muted">Checking storage...</p>
           <p class="muted">Download before every restart of the host - free hosts may wipe the disk.</p>
           <button id="admBackupBtn" class="btn orange" type="button">Download Database Backup (.json)</button>
           <hr>
@@ -455,6 +462,7 @@
       <button id="plPlay" class="btn green big block" type="button">PLAY</button>
       <button id="plEdit" class="btn orange block hidden" type="button">Edit in Studio</button>
       <button id="plDelete" class="btn red small block hidden" type="button">Delete place</button>
+      <button id="plReport" class="btn small block" type="button">Report place</button>
     </div>
   </div>
 </div>
@@ -466,6 +474,7 @@
       <canvas id="imCanvas" class="avatarCanvas" width="260" height="260"></canvas>
       <div id="imInfo" class="muted"></div>
       <button id="imTake" class="btn green big block" type="button">Take</button>
+      <button id="imReport" class="btn small block" type="button">Report item</button>
       <div id="imMsg" class="msg"></div>
     </div>
   </div>
@@ -496,6 +505,22 @@
       <button id="pubOk" class="btn green" type="button">Publish</button>
       <button id="pubCancel" class="btn" type="button">Cancel</button>
       <div id="pubMsg" class="msg"></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="reportModal">
+  <div class="modalBox box">
+    <div class="boxTitle">Report: <span id="rpLabel"></span></div>
+    <div class="boxBody">
+      <select id="rpReason">
+        <option>Inappropriate content</option><option>Harassment or bullying</option><option>Cheating or exploiting</option>
+        <option>Scam</option><option>Spam</option><option>Other</option>
+      </select>
+      <textarea id="rpText" rows="4" maxlength="500" placeholder="What happened? (optional)"></textarea>
+      <button id="rpSend" class="btn red" type="button">Send report</button>
+      <button class="btn" data-close type="button">Cancel</button>
+      <div id="rpMsg" class="msg"></div>
     </div>
   </div>
 </div>
