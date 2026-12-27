@@ -19,9 +19,11 @@
     kill: { s: [8, 1, 8], c: '#c4281c', m: 'neon' },
     speed: { s: [8, 0.6, 8], c: '#1b7f8c', m: 'smooth', v: 50 },
     tree: { s: [4, 8, 4], c: '#287f47', m: 'smooth' },
-    house: { s: [14, 12, 12], c: '#e8d9b0', m: 'smooth' }
+    house: { s: [14, 12, 12], c: '#e8d9b0', m: 'smooth' },
+    script: { s: [2, 2, 2], c: '#4a90e2', m: 'smooth' }
   };
-  const LABEL = { part: 'Part', sphere: 'Sphere', wedge: 'Wedge', spawn: 'SpawnLocation', truss: 'Truss', kill: 'KillBrick', speed: 'SpeedPad', tree: 'Tree', house: 'House' };
+  const DEFAULT_SRC = "-- OLDBLOX Lua script. Runs for every player in the place.\nprint('Hello from OLDBLOX!')\n";
+  const LABEL = { part: 'Part', sphere: 'Sphere', wedge: 'Wedge', spawn: 'SpawnLocation', truss: 'Truss', kill: 'KillBrick', speed: 'SpeedPad', tree: 'Tree', house: 'House', script: 'Script' };
   // Дом в «локальных» единицах 14x12x12: [cx,cy,cz,w,h,d]
   const HOUSE = {
     floor: [0, -5.75, 0, 14, 0.5, 12],
@@ -80,6 +82,7 @@
       case 'truss': root.add(mk(new THREE.BoxGeometry(sx, sy, sz), trussMat(sx, sy, sz))); break;
       case 'kill': root.add(mk(new THREE.BoxGeometry(sx, sy, sz), killMat(sx, sz))); break;
       case 'speed': { const side = lam(part.c); root.add(mk(new THREE.BoxGeometry(sx, sy, sz), [side, side, speedTop(sx, sz), side, side, side])); break; }
+      case 'script': root.add(mk(new THREE.BoxGeometry(sx, sy, sz), lam(part.c, { transparent: true, opacity: 0.65 }))); break;
       case 'tree': {
         const g = new THREE.Group(); g.scale.set(sx / 4, sy / 8, sz / 4);
         const trunk = mk(new THREE.CylinderGeometry(0.4, 0.55, 3, 10), lam('#7c5c46')); trunk.position.y = -2.5; g.add(trunk);
@@ -148,7 +151,7 @@
     ((map && map.parts) || []).forEach((raw) => {
       const p = normPart(raw); if (!p) return;
       const o = buildObject(p); group.add(o); res.objects.push(o);
-      const c = colliders(o, p);
+      const c = colliders(o, p); o.userData.part = p; o.userData.col = c;
       res.solids.push(...c.solids); res.trusses.push(...c.trusses); res.kills.push(...c.kills); res.speeds.push(...c.speeds);
     });
     return res;
@@ -164,7 +167,8 @@
     const d = DEFAULTS[p.t], v3 = (a, def) => (Array.isArray(a) ? [num(a[0], def[0]), num(a[1], def[1]), num(a[2], def[2])] : def.slice());
     return {
       t: p.t, n: p.n || LABEL[p.t], p: v3(p.p, [0, 0, 0]), s: v3(p.s, d.s).map((v) => Math.max(0.2, v)), r: v3(p.r, [0, 0, 0]),
-      c: /^#[0-9a-fA-F]{6}$/.test(p.c) ? p.c : d.c, m: p.m || d.m, a: p.a !== false, v: p.t === 'speed' ? num(p.v, 50) : undefined
+      c: /^#[0-9a-fA-F]{6}$/.test(p.c) ? p.c : d.c, m: p.m || d.m, a: p.a !== false, v: p.t === 'speed' ? num(p.v, 50) : undefined,
+      src: p.t === 'script' ? String(p.src == null ? DEFAULT_SRC : p.src).slice(0, 20000) : undefined
     };
   }
 
@@ -244,7 +248,8 @@
     return {
       sky, parts: parts.map((p) => {
         const o = { t: p.t, n: p.n, p: p.p.map(r3), s: p.s.map(r3), r: p.r.map(r3), c: p.c, m: p.m, a: p.a };
-        if (p.t === 'speed') o.v = p.v; return o;
+        if (p.t === 'speed') o.v = p.v;
+        if (p.t === 'script') o.src = p.src || ''; return o;
       })
     };
   }
@@ -348,6 +353,7 @@
     const p = cur();
     PIDS.forEach((id) => { $('#' + id).disabled = !p; });
     $$('#pColorRow .swatch').forEach((s) => s.classList.toggle('selected', !!p && s.dataset.color.toLowerCase() === p.c.toLowerCase()));
+    refreshScriptBtn();
     if (!p) { $('#pName').value = ''; return; }
     $('#pName').value = p.n || '';
     ['X', 'Y', 'Z'].forEach((a, i) => {
@@ -355,6 +361,7 @@
     });
     $('#pMaterial').value = p.m; $('#pAnchored').checked = !!p.a; $('#pSpeed').value = p.v || 50; $('#pSpeed').disabled = p.t !== 'speed';
   }
+  function refreshScriptBtn() { const p = cur(), b = $('#pEditScript'); if (b) b.classList.toggle('hidden', !(p && p.t === 'script')); }
   function onPropChange() {
     const p = cur(); if (!p) return;
     pushUndo();
@@ -379,7 +386,8 @@
     const d = DEFAULTS[type], t = orbit.target;
     const p = {
       uid: uidSeq++, t: type, n: MapKit.LABEL[type], p: [snapV(t.x), snapV(Math.max(0, t.y)) + d.s[1] / 2, snapV(t.z)], s: d.s.slice(), r: [0, 0, 0],
-      c: ['part', 'sphere', 'wedge'].includes(type) ? color : d.c, m: type === 'part' ? material : d.m, a: true, v: d.v
+      c: ['part', 'sphere', 'wedge'].includes(type) ? color : d.c, m: type === 'part' ? material : d.m, a: true, v: d.v,
+      src: type === 'script' ? DEFAULT_SRC : undefined
     };
     parts.push(p); addObject(p);
     if (tool === 'select') setTool('move');
@@ -550,6 +558,14 @@
     $('#pColorRow').addEventListener('click', (e) => { const s = e.target.closest('.swatch'), p = cur(); if (s && p) { pushUndo(); setColor(p, s.dataset.color); } });
     $('#stExplorer').addEventListener('click', (e) => { const li = e.target.closest('li'); if (li) select(parseInt(li.dataset.uid, 10)); });
     PIDS.forEach((id) => $('#' + id).addEventListener('change', onPropChange));
+    const sm = $('#scriptModal');
+    $('#pEditScript').addEventListener('click', () => { const p = cur(); if (!p || p.t !== 'script') return; $('#scriptSrc').value = p.src || ''; $('#scriptTitle').textContent = 'Script: ' + (p.n || 'Script'); sm.classList.remove('hidden'); $('#scriptSrc').focus(); });
+    $('#scriptSave').addEventListener('click', () => { const p = cur(); if (p && p.t === 'script') { pushUndo(); p.src = $('#scriptSrc').value.slice(0, 20000); toast('Script saved'); } sm.classList.add('hidden'); });
+    $('#scriptCancel').addEventListener('click', () => sm.classList.add('hidden'));
+    $('#scriptSrc').addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Tab') { e.preventDefault(); const t = e.target, a = t.selectionStart; t.value = t.value.slice(0, a) + '  ' + t.value.slice(t.selectionEnd); t.selectionStart = t.selectionEnd = a + 2; }
+    });
     $('#stNew').addEventListener('click', () => { if (!dirty || confirm('Start a new map? Unpublished changes will be lost.')) { placeId = null; placeName = ''; placeDesc = ''; load(template()); } });
     $('#stPublish').addEventListener('click', () => {
       $('#pubName').value = placeName; $('#pubDesc').value = placeDesc; $('#pubMsg').textContent = ''; $('#publishModal').classList.remove('hidden');
@@ -568,7 +584,7 @@
       if (!opened) return;
       const tg = e.target && e.target.tagName;
       if (tg === 'INPUT' || tg === 'SELECT' || tg === 'TEXTAREA') return;
-      if (!$('#publishModal').classList.contains('hidden')) return;
+      if (!$('#publishModal').classList.contains('hidden') || !$('#scriptModal').classList.contains('hidden')) return;
       if (e.ctrlKey || e.metaKey) {
         if (e.code === 'KeyZ') { e.preventDefault(); if (e.shiftKey) doRedo(); else doUndo(); }
         else if (e.code === 'KeyY') { e.preventDefault(); doRedo(); }
