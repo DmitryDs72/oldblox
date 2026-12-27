@@ -50,6 +50,7 @@
     <a class="nav-link" data-nav="character" href="#character">Character</a>
     <a class="nav-link" data-nav="create" href="#create">Create</a>
     <a class="nav-link" data-nav="people" href="#people">People</a>
+    <a class="nav-link" data-nav="friends" href="#friends">Friends<span id="friendBadge" class="countBadge hidden">0</span></a>
     <a class="nav-link" data-nav="forum" href="#forum">Forum</a>
     <a class="nav-link hidden" id="navAdmin" data-nav="admin" href="#admin">Admin</a>
   </nav>
@@ -295,6 +296,9 @@
           <div class="kv"><span>Place visits</span><b id="profVisits">0</b></div>
           <div class="kv"><span>Knockouts</span><b id="profKos">0</b></div>
           <div class="kv"><span>Wipeouts</span><b id="profWos">0</b></div>
+          <div class="kv"><span>Friends</span><b id="profFriends">0</b></div>
+          <button id="profFriendBtn" class="btn orange block hidden" type="button">Add friend</button>
+          <div id="profFriendMsg" class="msg"></div>
         </div>
       </div>
       <div class="col grow">
@@ -310,6 +314,14 @@
         </div>
       </div>
     </div>
+  </section>
+
+  <!-- ============ FRIENDS ============ -->
+  <section class="view hidden" id="view-friends">
+    <h1>Friends</h1>
+    <div class="box"><div class="boxTitle">Friend requests</div><div class="boxBody"><div id="friendIncoming" class="grid people"></div></div></div>
+    <div class="box"><div class="boxTitle">My friends</div><div class="boxBody"><div id="friendList" class="grid people"></div></div></div>
+    <div class="box"><div class="boxTitle">Sent requests</div><div class="boxBody"><div id="friendOutgoing" class="grid people"></div></div></div>
   </section>
 
   <!-- ============ FORUM ============ -->
@@ -376,6 +388,14 @@
         </div>
       </div>
       <div class="box w420">
+        <div class="boxTitle">Set rank (Creator only)</div>
+        <div class="boxBody">
+          <input id="admRankTarget" type="text" placeholder="Username or ID">
+          <select id="admRankSelect"><option value="user">Member</option><option value="admin">Admin</option><option value="creator">Creator</option></select>
+          <button id="admRankBtn" class="btn orange" type="button">Set rank</button>
+        </div>
+      </div>
+      <div class="box w420">
         <div class="boxTitle">Simulate account age (Veteran test)</div>
         <div class="boxBody">
           <input id="admVetTarget" type="text" placeholder="Username or ID">
@@ -392,6 +412,7 @@
           <input id="admPubPrice" type="number" value="0" min="0">
           <select id="admPubAs"><option value="Builderman">as Builderman</option><option value="OLDBLOX">as OLDBLOX</option></select>
           <label class="check"><input id="admPubOffsale" type="checkbox"> Off sale (give-only)</label>
+          <label class="check"><input id="admPubEpic" type="checkbox"> Use this Face as the Epic Face reward (for 3 invites)</label>
           <input id="admPubFile" type="file" accept=".obj,.glb,.png,.jpg,.jpeg">
           <button id="admPubBtn" class="btn green" type="button">Publish</button>
         </div>
@@ -411,7 +432,7 @@
       <div class="boxTitle">Users</div>
       <div class="boxBody">
         <input id="admQuery" type="text" placeholder="Search users..." maxlength="20">
-        <table class="table"><thead><tr><th>ID</th><th>Username</th><th>Tix</th><th>Days</th><th>Invites</th><th>Badges</th></tr></thead><tbody id="admUsers"></tbody></table>
+        <table class="table"><thead><tr><th>ID</th><th>Username</th><th>Rank</th><th>Tix</th><th>Days</th><th>Invites</th><th>Badges</th></tr></thead><tbody id="admUsers"></tbody></table>
       </div>
     </div>
     <div class="box">
@@ -479,6 +500,18 @@
   </div>
 </div>
 
+<div class="modal hidden" id="scriptModal">
+  <div class="modalBox box" style="width:min(760px,96vw)">
+    <div class="boxTitle"><span id="scriptTitle">Script</span></div>
+    <div class="boxBody">
+      <textarea id="scriptSrc" rows="22" spellcheck="false" style="font:13px/1.4 Consolas,Menlo,monospace;white-space:pre;tab-size:2"></textarea>
+      <div class="muted">Lua 5.3. Runs for every player when they join. API: print, wait, spawn, workspace, game.Players.LocalPlayer, Instance.new, Vector3, Color3, Touched events.</div>
+      <button id="scriptSave" class="btn green" type="button">Save script</button>
+      <button id="scriptCancel" class="btn" type="button">Cancel</button>
+    </div>
+  </div>
+</div>
+
 <!-- ============ STUDIO ============ -->
 <div id="studio" class="hidden">
   <div id="stTop">
@@ -512,6 +545,7 @@
         <button class="toolbox-item" data-part="speed" type="button">Speed Pad</button>
         <button class="toolbox-item" data-part="tree" type="button">Tree</button>
         <button class="toolbox-item" data-part="house" type="button">House</button>
+        <button class="toolbox-item" data-part="script" type="button">Script (Lua)</button>
       </div>
       <div class="stPanelTitle">Paint color</div>
       <div id="stPalette" class="palette tight"></div>
@@ -541,6 +575,7 @@
         <div class="prRow"><label>Anchored</label><input id="pAnchored" type="checkbox" checked></div>
         <div class="prRow"><label>Speed</label><input id="pSpeed" type="number" min="20" max="120" step="5" value="50"></div>
         <div class="prRow"><label>Color</label><span id="pColorRow" class="palette tight"></span></div>
+        <button id="pEditScript" class="btn orange small block hidden" type="button">Edit Lua script...</button>
       </div>
     </div>
   </div>
@@ -591,11 +626,13 @@
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script src="/socket.io/socket.io.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js"></script>
 <!-- Модули (создаются на следующих шагах) -->
 <script src="/textures.js"></script>
 <script src="/sounds.js"></script>
 <script src="/player.js"></script>
 <script src="/studio.js"></script>
+<script src="/lua.js"></script>
 <script src="/game.js"></script>
 </body>
 </html>
