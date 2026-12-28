@@ -26,7 +26,7 @@
   Forum:    #forumList #forumNewBtn #forumNewBox(#fTitle #fBody #fPost) #forumThread(#thTitle #thBody #thReplies #thReplyBody #thReplyBtn #thBack #thDelete)
   Admin:    #admQuery #admUsers #admTixTarget #admTixAmt #admTixBtn #admItemTarget #admItemSelect #admItemBtn
             #admBadgeTarget #admBadgeSelect #admBadgeBtn #admVetTarget #admVetDays #admVetBtn
-            #admPubType #admPubName #admPubDesc #admPubPrice #admPubAs #admPubOffsale #admPubFile #admPubBtn
+            #admPubType #admPubName #admPubDesc #admPubPrice #admPubAs #admPubOffsale #admPubFile #admPubTex #admPubBtn
             #admBackupBtn #admRestoreFile #admRestoreBtn #admAssets #admMsg
   Settings: #settingsModal (#pwOld #pwNew #pwSave #pwMsg)
   Studio:   #studio, .tool-btn[data-tool=select|move|scale|rotate|paint|material|delete], #stSnap, #stNew, #stPublish, #stExit,
@@ -254,7 +254,14 @@
           <input id="upPrice" type="number" min="0" max="100" value="0">
           <label class="lbl" for="upFile">File</label>
           <input id="upFile" type="file" accept=".obj,.glb,.png,.jpg,.jpeg">
+          <div id="hatTexRow">
+            <label class="lbl" for="upTex">Texture for the model (optional, .png / .jpg)</label>
+            <input id="upTex" type="file" accept=".png,.jpg,.jpeg">
+          </div>
           <div id="hatCfg">
+            <div class="muted">Catalog picture (made automatically from your model):</div>
+            <canvas id="upThumb" width="128" height="128" style="border:1px solid #999;background:#dfe8e3"></canvas>
+            <div id="upThumbMsg" class="muted"></div>
             <canvas id="hatPreview" class="avatarCanvas" width="260" height="260"></canvas>
             <div class="rangeRow"><label>Scale</label><input id="hatScale" type="range" min="0.05" max="6" step="0.05" value="1"></div>
             <div class="rangeRow"><label>Offset X</label><input id="hatOffX" type="range" min="-4" max="4" step="0.05" value="0"></div>
@@ -420,6 +427,8 @@
           <label class="check"><input id="admPubOffsale" type="checkbox"> Off sale (give-only)</label>
           <label class="check"><input id="admPubEpic" type="checkbox"> Use this Face as the Epic Face reward (for 3 invites)</label>
           <input id="admPubFile" type="file" accept=".obj,.glb,.png,.jpg,.jpeg">
+          <label class="lbl" for="admPubTex">Texture for a Hat (optional .png / .jpg)</label>
+          <input id="admPubTex" type="file" accept=".png,.jpg,.jpeg">
           <button id="admPubBtn" class="btn green" type="button">Publish</button>
         </div>
       </div>
@@ -530,7 +539,7 @@
     <div class="boxTitle"><span id="scriptTitle">Script</span></div>
     <div class="boxBody">
       <textarea id="scriptSrc" rows="22" spellcheck="false" style="font:13px/1.4 Consolas,Menlo,monospace;white-space:pre;tab-size:2"></textarea>
-      <div class="muted">Lua 5.3. Runs for every player when they join. API: print, wait, spawn, workspace, game.Players.LocalPlayer, Instance.new, Vector3, Color3, Touched events.</div>
+      <div class="muted">Lua 5.3. Runs for every player when they join. A script inside a block sees that block as script.Parent. API: print, wait, spawn, delay, workspace, Instance.new (Part, Tool, ClickDetector, Message, Hint, NumberValue...), Vector3, Color3, CFrame, Part:Clone, Touched/TouchEnded, ClickDetector.MouseClick, Tool.Activated/Equipped (put a Tool into game.Players.LocalPlayer.Backpack; Tool.Model = "Sword"/"Gun"/"Ball"/"Rocket"), Humanoid.Died/HealthChanged, Players.LocalPlayer.Chatted, game:GetService("Debris").</div>
       <button id="scriptSave" class="btn green" type="button">Save script</button>
       <button id="scriptCancel" class="btn" type="button">Cancel</button>
     </div>
@@ -554,6 +563,7 @@
       <select id="stSnap"><option value="0">Off</option><option value="0.5">0.5</option><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select>
     </label>
     <button id="stNew" class="btn small" type="button">New</button>
+    <button id="stTest" class="btn orange small" type="button" title="Test your place right here without publishing">&#9654; Test Play</button>
     <button id="stPublish" class="btn green small" type="button">Publish to OLDBLOX</button>
     <button id="stExit" class="btn red small" type="button">Exit</button>
   </div>
@@ -572,6 +582,14 @@
         <button class="toolbox-item" data-part="house" type="button">House</button>
         <button class="toolbox-item" data-part="script" type="button">Script (Lua)</button>
       </div>
+      <div class="stPanelTitle">Gears in this place</div>
+      <div id="stGears"><label class="gearChk"><input type="checkbox" id="stGear1" checked> Linked Sword</label><label class="gearChk"><input type="checkbox" id="stGear2" checked> Superball</label><label class="gearChk"><input type="checkbox" id="stGear3" checked> Trowel</label><label class="gearChk"><input type="checkbox" id="stGear4" checked> Bloxy Cola</label><label class="gearChk"><input type="checkbox" id="stGear5" checked> Paintball Gun</label><label class="gearChk"><input type="checkbox" id="stGear6" checked> Rocket Launcher</label></div>
+      <div class="stPanelTitle">Community Toolbox</div>
+      <div id="stCommTabs"><button type="button" data-k="model" class="active">Models</button><button type="button" data-k="script">Scripts</button><button id="stCommRefresh" type="button" title="Refresh">&#8635;</button></div>
+      <input id="stCommSearch" type="text" placeholder="Search..." maxlength="40">
+      <ul id="stComm"></ul>
+      <button id="stCommPubModel" class="btn small block" type="button">Publish selected blocks as model</button>
+      <button id="stCommPubScript" class="btn small block" type="button">Publish selected script</button>
       <div class="stPanelTitle">Paint color</div>
       <div id="stPalette" class="palette tight"></div>
       <div class="stPanelTitle">Material</div>
@@ -584,7 +602,8 @@
     </div>
     <div id="stCenter">
       <canvas id="stCanvas"></canvas>
-      <div id="stHint">RMB drag: orbit - Wheel: zoom - W/A/S/D: pan - F: focus - Ctrl+D: duplicate</div>
+      <div id="stHint">RMB drag: orbit - RMB click on a block: menu - Shift+click: multi-select - Ctrl+C / Ctrl+V / Ctrl+D - W/A/S/D: pan - F: focus</div>
+      <div id="stCtx" class="hidden"></div>
     </div>
     <div id="stRight">
       <div class="stPanelTitle">Explorer</div>
