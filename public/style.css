@@ -273,3 +273,24 @@ textarea { resize: vertical; }
 #lbBody tr:hover td { background: rgba(255, 255, 255, 0.12); }
 #chatLog .rk, #lbBody .rk { width: 14px; height: 14px; margin-right: 3px; }
 #chatLog .msgLine b, #lbBody .nameCol { color: #fff; }
+
+/* studio additions */
+#stCtx { position: fixed; z-index: 70; min-width: 230px; background: #2b2f33; border: 1px solid #666; box-shadow: 0 4px 14px rgba(0,0,0,.5); padding: 3px; }
+#stCtx.hidden { display: none; }
+#stCtx button { display: block; width: 100%; text-align: left; background: transparent; color: #eee; border: 0; padding: 6px 10px; font-size: 13px; cursor: pointer; }
+#stCtx button:hover:not(:disabled) { background: #3a6ea5; }
+#stCtx button:disabled { color: #777; cursor: default; }
+#stExplorer li.sel2 { background: #5a4a14; }
+#stGears { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 6px; padding: 2px 6px; font-size: 11px; }
+.gearChk { display: flex; align-items: center; gap: 4px; margin: 0; white-space: nowrap; }
+.gearChk input { width: auto; margin: 0; }
+#stCommTabs { display: flex; gap: 3px; padding: 2px 6px; }
+#stCommTabs button { flex: 1; background: #1f2428; color: #ddd; border: 1px solid #555; padding: 3px; font-size: 12px; cursor: pointer; }
+#stCommTabs button.active { background: #3a6ea5; color: #fff; }
+#stCommTabs #stCommRefresh { flex: 0 0 28px; }
+#stCommSearch { width: calc(100% - 12px); margin: 2px 6px; }
+#stComm { list-style: none; margin: 2px 6px; padding: 0; max-height: 150px; overflow: auto; border: 1px solid #444; background: #1f2428; font-size: 12px; }
+#stComm li { padding: 3px 6px; cursor: pointer; border-bottom: 1px solid #333; }
+#stComm li:hover { background: #2d4a6b; }
+#stComm li small { color: #999; }
+#stLeft { overflow-y: auto; }
