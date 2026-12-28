@@ -392,7 +392,37 @@
     bindPlaceCards(el, list);
     updateUploadUI();
   }
-  let hatBlob = null, hatPreview = null;
+  let hatBlob = null, hatPreview = null, hatTexBlob = null, hatThumb = '';
+  async function renderHatThumb(file, texFile) {
+    const msg = $('#upThumbMsg'), cv = $('#upThumb'), g = cv.getContext('2d');
+    hatThumb = ''; g.clearRect(0, 0, cv.width, cv.height);
+    if (!file) return;
+    msg.textContent = 'Rendering picture...';
+    const urls = [];
+    try {
+      const ext = /\.glb$/i.test(file.name) ? 'glb' : 'obj', url = URL.createObjectURL(file); urls.push(url);
+      const src = await new Promise((res, rej) => {
+        if (ext === 'glb') new THREE.GLTFLoader().load(url, (x) => res(x.scene), undefined, rej); else new THREE.OBJLoader().load(url, res, undefined, rej);
+      });
+      let tex = null;
+      if (texFile) { const tu = URL.createObjectURL(texFile); urls.push(tu); tex = await new Promise((res, rej) => new THREE.TextureLoader().load(tu, (t) => { t.flipY = ext !== 'glb'; res(t); }, undefined, rej)); }
+      src.traverse((o) => {
+        if (!o.isMesh) return;
+        const old = Array.isArray(o.material) ? o.material[0] : o.material;
+        o.material = new THREE.MeshLambertMaterial({ color: tex ? 0xffffff : (old && old.color ? old.color : 0xcccccc), map: tex || (old && old.map) || null, side: THREE.DoubleSide });
+      });
+      const bb = new THREE.Box3().setFromObject(src), size = bb.getSize(new THREE.Vector3()), ctr = bb.getCenter(new THREE.Vector3());
+      const sc = new THREE.Scene(); sc.background = new THREE.Color('#dfe8e3');
+      sc.add(new THREE.HemisphereLight(0xffffff, 0x667788, 1.1)); const dl = new THREE.DirectionalLight(0xffffff, 0.7); dl.position.set(3, 5, 4); sc.add(dl);
+      src.position.sub(ctr); sc.add(src);
+      const r = Math.max(size.x, size.y, size.z) || 1, cam = new THREE.PerspectiveCamera(35, 1, 0.01, r * 50);
+      cam.position.set(r * 1.5, r * 1.0, r * 1.9); cam.lookAt(0, 0, 0);
+      const rd = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); rd.setSize(128, 128, false); rd.render(sc, cam);
+      hatThumb = rd.domElement.toDataURL('image/png'); g.drawImage(rd.domElement, 0, 0, 128, 128); rd.dispose();
+      msg.textContent = 'This picture will be shown in the Catalog.';
+    } catch (e) { msg.textContent = 'Could not render a picture of this model (it will use a generic icon).'; }
+    urls.forEach((u) => URL.revokeObjectURL(u));
+  }
   const hatCfg = () => ({
     scale: parseFloat($('#hatScale').value),
     offset: [parseFloat($('#hatOffX').value), parseFloat($('#hatOffY').value), parseFloat($('#hatOffZ').value)],
@@ -404,7 +434,8 @@
     const ext = /\.glb$/i.test(f.name) ? 'glb' : 'obj';
     if (hatBlob) URL.revokeObjectURL(hatBlob);
     hatBlob = URL.createObjectURL(f);
-    const av = JSON.parse(JSON.stringify(me.avatarRender)); av.hats = [{ id: 0, type: 'hat', builtin: null, fileType: ext, url: hatBlob, config: hatCfg() }];
+    const tf = $('#upTex').files[0]; if (hatTexBlob) URL.revokeObjectURL(hatTexBlob); hatTexBlob = tf ? URL.createObjectURL(tf) : null;
+    const av = JSON.parse(JSON.stringify(me.avatarRender)); av.hats = [{ id: 0, type: 'hat', builtin: null, fileType: ext, url: hatBlob, texUrl: hatTexBlob, config: hatCfg() }];
     hatPreview = avatarOn('hatPreview', av, { focus: 'head', autoRotate: false });
   }
   let hatTimer = null;
@@ -414,7 +445,7 @@
   }
   function updateUploadUI() {
     const t = $('#upType').value;
-    $('#hatCfg').classList.toggle('hidden', t !== 'hat');
+    $('#hatCfg').classList.toggle('hidden', t !== 'hat'); $('#hatTexRow').classList.toggle('hidden', t !== 'hat');
     $('#upFile').accept = t === 'hat' ? '.obj,.glb' : '.png,.jpg,.jpeg';
   }
   async function uploadAsset() {
@@ -424,10 +455,14 @@
     const btn = $('#upSubmit'); btn.disabled = true; setMsg(msg, 'Uploading...');
     try {
       const body = { type, name: $('#upName').value.trim(), desc: $('#upDesc').value, price: parseInt($('#upPrice').value, 10) || 0, fileName: f.name, data: await readB64(f) };
-      if (type === 'hat') body.config = hatCfg();
+      if (type === 'hat') {
+        body.config = hatCfg();
+        const tf = $('#upTex').files[0]; if (tf) body.texData = await readB64(tf);
+        if (hatThumb) body.thumb = hatThumb.split(',')[1] || '';
+      }
       const r = await api('POST', '/api/upload', body);
       setMsg(msg, 'Uploaded "' + r.item.name + '"! It is in the Catalog and in your inventory.', true);
-      $('#upFile').value = ''; $('#upName').value = ''; $('#upDesc').value = '';
+      $('#upFile').value = ''; $('#upTex').value = ''; $('#upName').value = ''; $('#upDesc').value = ''; hatThumb = ''; $('#upThumb').getContext('2d').clearRect(0, 0, 128, 128); $('#upThumbMsg').textContent = '';
       refreshMe().catch(() => {});
     } catch (e) { setMsg(msg, e.message); }
     btn.disabled = false;
@@ -588,7 +623,11 @@
         type, name: $('#admPubName').value, desc: $('#admPubDesc').value, price: parseInt($('#admPubPrice').value, 10) || 0,
         asAccount: $('#admPubAs').value, offsale: $('#admPubOffsale').checked, rewardEpic: $('#admPubEpic').checked, fileName: f.name, data: await readB64(f)
       };
-      if (type === 'hat') body.config = { scale: 1, offset: [0, 0, 0], rot: [0, 0, 0] };
+      if (type === 'hat') {
+        body.config = { scale: 1, offset: [0, 0, 0], rot: [0, 0, 0] };
+        const tf = $('#admPubTex').files[0]; if (tf) body.texData = await readB64(tf);
+        await renderHatThumb(f, tf); if (hatThumb) body.thumb = hatThumb.split(',')[1] || '';
+      }
       const r = await api('POST', '/api/admin/publish', body);
       admMsg('Published "' + r.item.name + '" (#' + r.item.id + ')', true); $('#admPubFile').value = ''; loadAdmin();
     });
@@ -655,7 +694,8 @@
     $('#charSave').addEventListener('click', saveCharacter);
 
     $('#upType').addEventListener('change', () => { $('#upFile').value = ''; updateUploadUI(); });
-    $('#upFile').addEventListener('change', updateHatPreview);
+    $('#upFile').addEventListener('change', () => { updateHatPreview(); renderHatThumb($('#upFile').files[0], $('#upTex').files[0]); });
+    $('#upTex').addEventListener('change', () => { updateHatPreview(); renderHatThumb($('#upFile').files[0], $('#upTex').files[0]); });
     ['hatScale', 'hatOffX', 'hatOffY', 'hatOffZ', 'hatRotX', 'hatRotY', 'hatRotZ'].forEach((id) => $('#' + id).addEventListener('input', hatConfigChanged));
     $('#upSubmit').addEventListener('click', uploadAsset);
 
@@ -690,6 +730,11 @@
   function initStudio() {
     Studio.init({
       api, toast,
+      onTest(map) {
+        if (!window.Game || Game.isRunning()) return;
+        Studio.setTesting(true);
+        Game.test(map, () => Studio.setTesting(false));
+      },
       onExit() { document.body.classList.remove('inStudio'); if (!location.hash || location.hash === '#') location.hash = '#create'; route(); },
       onPublished() { toast('Place published! Find it in Games.'); }
     });
@@ -758,6 +803,7 @@
       pos: new V3(0, 5, 0), vel: new V3(), onGround: false, facing: 0, camYaw: 0, camPitch: 0.35, camDist: 14, fp: false,
       mouseDown: false, rmb: false, stepT: 0, sendT: 0, killSent: false, colaUntil: 0, padUntil: 0, padV: 0, wasPad: false,
       lastSwingAt: 0, cd: {}, selfChar: null, remotes: new Map(), projs: [], fx: [], walls: new Map(), dyn: [], built: null,
+      gears: new Set([1, 2, 3, 4, 5, 6]), customTools: [], customSeq: 6, testMode: false, testExit: null,
       solids: [], trusses: [], kills: [], speeds: [], ball: null, chatTimer: null, toastTimer: null,
       walkOverride: null, jumpOverride: null, lua: null, fr: null, bodies: [], chips: []
     };
@@ -827,11 +873,37 @@
   const typing = () => document.activeElement === chatInput();
   function equip(slot) {
     if (!G || G.dead) return;
-    G.hold = G.hold === slot ? 0 : slot;
-    if (G.selfChar) G.selfChar.setHolding(G.hold);
+    if (slot <= 6 && !G.gears.has(slot)) return;
+    if (slot > 6 && !G.customTools.some((t) => t.slot === slot)) return;
+    const prev = G.hold; G.hold = G.hold === slot ? 0 : slot;
+    const ct = G.customTools.find((t) => t.slot === G.hold) || null;
+    if (G.selfChar) G.selfChar.setHolding(G.hold, ct);
     document.querySelectorAll('#hotbar .slot').forEach((s) => s.classList.toggle('active', parseInt(s.dataset.slot, 10) === G.hold));
+    if (G.lua) {
+      const pt = G.customTools.find((t) => t.slot === prev);
+      if (pt && prev !== G.hold) G.lua.rt.fire('tool', pt.id, 'Unequipped');
+      if (ct) G.lua.rt.fire('tool', ct.id, 'Equipped');
+    }
     Sfx.click();
   }
+  function addToolSlot(t) {
+    if (G.customTools.length >= 8 || G.customTools.some((x) => x.id === t.id)) return;
+    t.slot = ++G.customSeq; G.customTools.push(t);
+    const d = document.createElement('div'); d.className = 'slot custom'; d.dataset.slot = String(t.slot);
+    const keyN = G.customTools.length <= 3 ? String(G.customTools.length + 6) : (G.customTools.length === 4 ? '0' : '');
+    d.innerHTML = '<span class="slotNum">' + keyN + '</span><canvas class="slot-icon" width="48" height="48"></canvas><span class="slotName"></span>';
+    d.querySelector('.slotName').textContent = t.name.slice(0, 14);
+    const cv = d.querySelector('canvas'), cx = cv.getContext('2d'), col = 'rgb(' + t.color.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255)).join(',') + ')';
+    cx.fillStyle = '#444'; cx.fillRect(21, 26, 6, 16); cx.fillStyle = col; cx.fillRect(18, 6, 12, 22); cx.strokeStyle = '#000'; cx.strokeRect(18.5, 6.5, 11, 21);
+    d.addEventListener('mousedown', (e) => { e.stopPropagation(); if (running) equip(t.slot); });
+    document.getElementById('hotbar').appendChild(d);
+  }
+  function removeToolSlot(id) {
+    const i = G.customTools.findIndex((t) => t.id === id); if (i < 0) return;
+    const t = G.customTools[i]; if (G.hold === t.slot) equip(t.slot);
+    G.customTools.splice(i, 1); const el = document.querySelector('#hotbar .slot[data-slot="' + t.slot + '"]'); if (el) el.remove();
+  }
+  function applyGearSlots() { document.querySelectorAll('#hotbar .slot').forEach((s) => { const n = parseInt(s.dataset.slot, 10); if (n <= 6) s.style.display = G.gears.has(n) ? '' : 'none'; }); }
   function gtoast(msg) {
     const t = rect('toast'); t.textContent = msg; t.classList.remove('hidden');
     clearTimeout(G && G.toastTimer); if (G) G.toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
@@ -855,14 +927,19 @@
     window.addEventListener('keydown', (e) => {
       if (!running || !G) return;
       if (typing()) {
-        if (e.key === 'Enter') { const t = chatInput().value.trim(); if (t && socket) socket.emit('chat', t.slice(0, 100)); chatInput().value = ''; chatInput().blur(); chatActive(); }
+        if (e.key === 'Enter') { const t = chatInput().value.trim(); if (t && socket) { socket.emit('chat', t.slice(0, 100)); if (G && G.lua) G.lua.rt.fire('chat', t.slice(0, 100)); } chatInput().value = ''; chatInput().blur(); chatActive(); }
         else if (e.key === 'Escape') { chatInput().value = ''; chatInput().blur(); }
         e.stopPropagation(); return;
       }
       const k = e.code;
       if (k === 'Slash' || k === 'Enter' || k === 'NumpadEnter') { e.preventDefault(); chatInput().focus(); rect('chatBox').classList.remove('idle'); if (document.pointerLockElement) document.exitPointerLock(); return; }
-      const dm = /^(?:Digit|Numpad)([1-6])$/.exec(k);
-      if (dm) { equip(parseInt(dm[1], 10)); return; }
+      const dm = /^(?:Digit|Numpad)([0-9])$/.exec(k);
+      if (dm) {
+        const n = parseInt(dm[1], 10);
+        if (n >= 1 && n <= 6) equip(n);
+        else { const ct = G && G.customTools[n === 0 ? 3 : n - 7]; if (ct) equip(ct.slot); }
+        return;
+      }
       if (k === 'Space' || k.startsWith('Arrow')) e.preventDefault();
       keys[k] = true;
     });
@@ -880,9 +957,10 @@
       else if (e.button === 0) {
         if (G.fp && !document.pointerLockElement) { try { cv.requestPointerLock(); } catch (er) { /* ignore */ } }
         G.mouseDown = true; useGear();
+        if (G.lua) { G.lua.rt.fire('mouse', 'Button1Down'); tryClick(e); }
       }
     });
-    window.addEventListener('mouseup', (e) => { if (!G) return; if (e.button === 2) G.rmb = false; if (e.button === 0) G.mouseDown = false; });
+    window.addEventListener('mouseup', (e) => { if (!G) return; if (e.button === 2) G.rmb = false; if (e.button === 0) { G.mouseDown = false; if (G.lua && G.ready) G.lua.rt.fire('mouse', 'Button1Up'); } });
     window.addEventListener('mousemove', (e) => {
       if (!running || !G) return;
       if (G.rmb || document.pointerLockElement === cv) {
@@ -1071,8 +1149,28 @@
     G.facing = Math.atan2(vel.x, vel.z);
     socket.emit('fire', { kind, pos: [origin.x, origin.y, origin.z], vel: [vel.x, vel.y, vel.z] });
   }
+  const clickRay = new THREE.Raycaster(), clickV = new THREE.Vector2();
+  function tryClick(e) {
+    const L = G.lua; if (!L || !L.clicks.size || !camera) return;
+    const r = rect('gameCanvas').getBoundingClientRect();
+    clickV.set(document.pointerLockElement ? 0 : ((e.clientX - r.left) / r.width) * 2 - 1, document.pointerLockElement ? 0 : -((e.clientY - r.top) / r.height) * 2 + 1);
+    clickRay.setFromCamera(clickV, camera);
+    let best = null, bd = 1e9;
+    L.clicks.forEach((id) => {
+      const en = L.reg.get(id); if (!en) return;
+      const h = clickRay.intersectObject(en.obj, true)[0];
+      if (h && h.distance < bd && h.point.distanceTo(new V3(G.pos.x, G.pos.y + 2, G.pos.z)) <= 34) { bd = h.distance; best = id; }
+    });
+    if (best != null) L.rt.fire('click', best);
+  }
   function useGear() {
     if (!G || !G.ready || G.dead || !G.hold || typing()) return;
+    if (G.hold <= 6 && !G.gears.has(G.hold)) return;
+    if (G.hold > 6) {
+      const ct = G.customTools.find((t) => t.slot === G.hold), n = performance.now();
+      if (ct && G.lua && n >= (G.cd['t' + ct.id] || 0)) { G.cd['t' + ct.id] = n + 350; faceAim(); G.selfChar.swing(); Sfx.swoosh(); G.lua.rt.fire('tool', ct.id, 'Activated'); }
+      return;
+    }
     const now = performance.now(), ch = G.selfChar, cdOk = (k) => now >= (G.cd[k] || 0), setCd = (k, ms) => { G.cd[k] = now + ms; };
     switch (G.hold) {
       case 1:
@@ -1198,7 +1296,8 @@
 
   /* ---------- HUD ---------- */
   function setHp(hp) {
-    G.hp = hp; const f = rect('healthFill'), pct = Math.max(0, Math.min(100, hp / G.maxHp * 100));
+    const old = G.hp; G.hp = hp;
+    if (G.lua && G.ready && hp !== old) { G.lua.rt.fire('hum', 'HealthChanged', hp); if (hp <= 0 && old > 0) G.lua.rt.fire('hum', 'Died', 0); } const f = rect('healthFill'), pct = Math.max(0, Math.min(100, hp / G.maxHp * 100));
     f.style.width = pct + '%'; f.style.background = pct > 50 ? '#3fc23f' : (pct > 25 ? '#e8c228' : '#d93b2b');
     rect('healthText').textContent = 'Health ' + Math.round(hp);
   }
@@ -1222,6 +1321,7 @@
       const map = arena ? MapKit.arenaMap() : (d.place.map || { sky: 'day', parts: [] });
       lights = MapKit.addLights(scene, map.sky || 'day');
       G.built = MapKit.build(scene, map);
+      G.gears = new Set(Array.isArray(map.gears) ? map.gears.map(Number) : [1, 2, 3, 4, 5, 6]); applyGearSlots();
       G.solids = G.built.solids; G.trusses = G.built.trusses; G.kills = G.built.kills; G.speeds = G.built.speeds;
       G.voidY = d.place.voidY;
       G.built.objects.forEach((o) => o.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }));
@@ -1315,12 +1415,15 @@
      разлетаются на осколки. Это локальная симуляция у каждого игрока. Стены Trowel ломаются ракетами для всех. */
   const BODY_SHAPES = ['part', 'sphere', 'wedge'];
   function syncBodyBox(b) { b.box.min.set(b.pos.x - b.h[0], b.pos.y - b.h[1], b.pos.z - b.h[2]); b.box.max.set(b.pos.x + b.h[0], b.pos.y + b.h[1], b.pos.z + b.h[2]); }
+  function physify(o, p) {
+    o.userData.col.solids.forEach((bx) => { const i = G.solids.indexOf(bx); if (i >= 0) G.solids.splice(i, 1); });
+    const body = { obj: o, part: p, h: p.s.map((v) => v / 2), pos: new V3(o.position.x, o.position.y, o.position.z), vel: new V3(), box: new THREE.Box3(), slept: 0, asleep: false, ground: false };
+    body.item = { box: body.box, body }; syncBodyBox(body); G.dyn.push(body.item); G.bodies.push(body); return body;
+  }
   function initPhysParts() {
     G.built.objects.forEach((o) => {
       const p = o.userData.part; if (!p || p.a !== false || !BODY_SHAPES.includes(p.t)) return;
-      o.userData.col.solids.forEach((bx) => { const i = G.solids.indexOf(bx); if (i >= 0) G.solids.splice(i, 1); });
-      const body = { obj: o, part: p, h: p.s.map((v) => v / 2), pos: new V3(p.p[0], p.p[1], p.p[2]), vel: new V3(), box: new THREE.Box3(), slept: 0, asleep: false, ground: false };
-      body.item = { box: body.box, body }; syncBodyBox(body); G.dyn.push(body.item); G.bodies.push(body);
+      physify(o, p);
     });
   }
   function bodyHit(b) {
@@ -1433,17 +1536,17 @@
   const BOXKEYS = ['solids', 'trusses', 'kills', 'speeds'];
   const boxesOf = (col, k) => (k === 'speeds' ? col.speeds.map((s) => s.box) : col[k]);
   function startScripts() {
-    const objs = G.built.objects, scripts = objs.filter((o) => o.userData.part && o.userData.part.t === 'script');
-    scripts.forEach((o) => { o.visible = false; });
+    const objs = G.built.objects, scripts = objs.filter((o) => o.userData.part && ((o.userData.part.t === 'script') || (typeof o.userData.part.src === 'string' && o.userData.part.src.trim())));
+    objs.forEach((o) => { if (o.userData.part && o.userData.part.t === 'script') o.visible = false; });
     if (!scripts.length) return;
     if (!window.LuaRT || !LuaRT.available()) { sysLine('This place has scripts, but the Lua engine failed to load.'); return; }
-    const L = G.lua = { reg: new Map(), byName: new Map(), seq: 0, touch: new Map(), runtimeCount: 0, rt: null, printBudget: 30, printT: 0 };
+    const L = G.lua = { reg: new Map(), byName: new Map(), seq: 0, touch: new Map(), clicks: new Set(), byObj: new Map(), runtimeCount: 0, rt: null, printBudget: 30, printT: 0 };
     const register = (o, part, runtime) => {
       const col = o.userData.col, e = { id: ++L.seq, obj: o, part, col, name: part.n, off: new V3(), canCollide: true, color: null, tr: 0, mats: false, runtime, base: {} };
       BOXKEYS.forEach((k) => { e.base[k] = boxesOf(col, k).map((b) => b.clone()); });
       L.reg.set(e.id, e); if (!L.byName.has(e.name)) L.byName.set(e.name, e.id); return e;
     };
-    objs.forEach((o) => { if (o.userData.part && o.userData.part.t !== 'script') register(o, o.userData.part, false); });
+    objs.forEach((o) => { if (o.userData.part && o.userData.part.t !== 'script') L.byObj.set(o, register(o, o.userData.part, false).id); });
     const sync = (e) => {
       BOXKEYS.forEach((k) => boxesOf(e.col, k).forEach((b, i) => { if (k === 'solids' && !e.canCollide) b.makeEmpty(); else b.copy(e.base[k][i]).translate(e.off); }));
     };
@@ -1454,6 +1557,17 @@
         (Array.isArray(m.material) ? m.material : [m.material]).forEach((mt) => { if (e.color && mt.color) mt.color.set(e.color); mt.transparent = e.tr > 0 || mt.transparent; mt.opacity = 1 - e.tr; mt.needsUpdate = true; });
       });
       e.obj.visible = e.tr < 1;
+    };
+    const rebuildEnt = (e) => {
+      BOXKEYS.forEach((k) => { const arr = G[k]; boxesOf(e.col, k).forEach((b) => { const i = arr.findIndex((x) => (k === 'speeds' ? x.box : x) === b); if (i >= 0) arr.splice(i, 1); }); });
+      const part = e.part; part.p = e.obj.position.toArray(); e.off.set(0, 0, 0);
+      G.built.group.remove(e.obj); MapKit.disposeObject(e.obj);
+      const obj = MapKit.buildObject(part); G.built.group.add(obj);
+      obj.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
+      const c = MapKit.colliders(obj, part); obj.userData.part = part; obj.userData.col = c;
+      G.solids.push(...c.solids); G.trusses.push(...c.trusses); G.kills.push(...c.kills); G.speeds.push(...c.speeds);
+      e.obj = obj; e.col = c; e.mats = false; BOXKEYS.forEach((k) => { e.base[k] = boxesOf(c, k).map((b) => b.clone()); });
+      if (e.color || e.tr) paint(e); sync(e);
     };
     const host = {
       print(msg, kind) {
@@ -1472,17 +1586,35 @@
           case 'Color': return toRgb(e.color || e.part.c);
           case 'Transparency': return [e.tr];
           case 'CanCollide': return [e.canCollide];
+          case 'Anchored': return [e.part.a !== false];
+          case 'Material': return [e.part.m];
           default: return [true];
         }
       },
       setProp(id, prop, v) {
         const e = L.reg.get(id); if (!e) return;
-        if (prop === 'Position') { if (![v[0], v[1], v[2]].every(Number.isFinite)) return; e.obj.position.set(v[0], v[1], v[2]); e.off.set(v[0] - e.part.p[0], v[1] - e.part.p[1], v[2] - e.part.p[2]); sync(e); }
+        if (prop === 'Position') { if (![v[0], v[1], v[2]].every(Number.isFinite)) return; e.obj.position.set(v[0], v[1], v[2]); e.off.set(v[0] - e.part.p[0], v[1] - e.part.p[1], v[2] - e.part.p[2]); if (e.body) { e.body.pos.set(v[0], v[1], v[2]); e.body.vel.set(0, 0, 0); e.body.asleep = false; e.body.slept = 0; } else sync(e); }
         else if (prop === 'Color') { e.color = toHex(v[0], v[1], v[2]); paint(e); }
         else if (prop === 'Transparency') { e.tr = Math.max(0, Math.min(1, Number(v[0]) || 0)); paint(e); }
         else if (prop === 'CanCollide') { e.canCollide = !!v[0]; sync(e); }
         else if (prop === 'Name') { e.name = String(v[0]).slice(0, 40); L.byName.set(e.name, id); }
+        else if (prop === 'Size') { if (![v[0], v[1], v[2]].every(Number.isFinite)) return; e.part.s = v.map((x) => Math.max(0.2, Math.min(500, x))); rebuildEnt(e); }
+        else if (prop === 'Material') { if (['plastic', 'smooth', 'wood', 'slate', 'ice', 'neon'].includes(String(v[0]))) { e.part.m = String(v[0]); rebuildEnt(e); } }
+        else if (prop === 'Anchored') { if (v[0] === false && !e.body && BODY_SHAPES.includes(e.part.t)) { e.part.a = false; e.body = physify(e.obj, e.part); } }
       },
+      clonePart(id) {
+        const e = L.reg.get(id); if (!e) return null;
+        if (L.runtimeCount >= 200) throw new Error('Too many parts created by scripts (limit 200)');
+        const part = JSON.parse(JSON.stringify(e.part)); delete part.src; part.p = e.obj.position.toArray(); part.a = true;
+        const obj = MapKit.buildObject(part); G.built.group.add(obj);
+        obj.traverse((m) => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
+        const c = MapKit.colliders(obj, part); obj.userData.part = part; obj.userData.col = c;
+        G.solids.push(...c.solids); G.trusses.push(...c.trusses); G.kills.push(...c.kills); G.speeds.push(...c.speeds); L.runtimeCount++;
+        const ne = register(obj, part, true); ne.name = e.name; ne.color = e.color; ne.tr = e.tr; ne.canCollide = e.canCollide; if (ne.color || ne.tr) paint(ne); sync(ne); return ne.id;
+      },
+      watchClick(id) { if (L.reg.has(id)) L.clicks.add(id); },
+      toolAdd(t) { if (!G.lua) return; addToolSlot({ id: t.id, name: t.name || 'Tool', model: t.model, size: t.size, color: t.color }); },
+      toolRemove(id) { removeToolSlot(id); },
       newPart(o) {
         if (L.runtimeCount >= 200) throw new Error('Too many parts created by scripts (limit 200)');
         const s = o.s.map((x) => Math.max(0.2, Math.min(500, Number(x) || 1))), p = o.p.map((x) => Number(x) || 0);
@@ -1526,10 +1658,11 @@
         const b = e.base.solids[0] || e.base.kills[0] || e.base.trusses[0]; if (!b) return;
         const tb = b.clone().translate(e.off).expandByScalar(0.3), inside = ov(tb, G.pos.x, G.pos.y - 0.3, G.pos.z);
         if (inside && !st.inside && now - st.last > 300) { st.last = now; L.rt.fire('touched', id); }
+        if (!inside && st.inside) L.rt.fire('touchEnded', id);
         st.inside = inside;
       });
     };
-    scripts.forEach((o) => L.rt.run(o.userData.part.n || 'Script', o.userData.part.src || ''));
+    scripts.forEach((o) => L.rt.run(o.userData.part.n || 'Script', o.userData.part.src || '', o.userData.part.t === 'script' ? null : (L.byObj.get(o) || null)));
     L.rt.fire('playerAdded', OB.me().username);
   }
 
@@ -1547,7 +1680,7 @@
     G.sendT -= dt;
     if (G.sendT <= 0 && !G.dead) {
       G.sendT = 0.05;
-      socket.emit('state', { pos: [G.pos.x, G.pos.y, G.pos.z], rot: G.facing, anim: G.anim, hold: G.hold });
+      socket.emit('state', { pos: [G.pos.x, G.pos.y, G.pos.z], rot: G.facing, anim: G.anim, hold: G.hold > 6 ? 0 : G.hold });
     }
     renderer.render(scene, camera);
   }
@@ -1568,13 +1701,56 @@
       clearTimeout(G.chatTimer); clearTimeout(G.toastTimer);
       closeLbMenu(); const fp = document.getElementById('friendPop'); if (fp) fp.remove();
     }
+    document.querySelectorAll('#hotbar .slot.custom').forEach((x) => x.remove()); document.querySelectorAll('#hotbar .slot').forEach((x) => { x.style.display = ''; x.classList.remove('active'); });
+    const lb = document.getElementById('leaveBtn'); if (lb) lb.textContent = 'Leave Game';
     Debris.clear(); scene = null; camera = null; lights = null;
     Object.keys(keys).forEach((k) => { keys[k] = false; });
     if (document.pointerLockElement) document.exitPointerLock();
   }
 
+  /* ---------- Test Play из Studio: локальная «псевдо-сервер» симуляция, без публикации ---------- */
+  function makeTestSocket(map) {
+    const H = {}, T = (fn, ms) => setTimeout(() => { if (running && G && G.testMode) fn(); }, ms);
+    let pseq = 1, wseq = 1, spawn = [0, 10, 0];
+    const sp = (map.parts || []).filter((p) => p.t === 'spawn');
+    if (sp.length) { const q = sp[0]; spawn = [q.p[0], q.p[1] + q.s[1] / 2 + 3, q.p[2]]; }
+    let minY = 0; (map.parts || []).forEach((p) => { if (p.t !== 'script') minY = Math.min(minY, p.p[1] - p.s[1] / 2); });
+    const sock = {
+      connected: true, spawn, voidY: Math.max(-2500, minY - 60), H,
+      on(ev, fn) { H[ev] = fn; }, disconnect() {},
+      emit(ev, d, cb) {
+        const me = OB.me();
+        if (ev === 'fire') H.projectile && H.projectile({ id: 't' + (pseq++), kind: d.kind, pos: d.pos, vel: d.vel, owner: G.id });
+        else if (ev === 'rocketBoom') H.explosion && H.explosion({ id: d.id, pos: d.pos });
+        else if (ev === 'buildWall') { const w = { id: wseq++, owner: G.id, pos: d.pos, rot: d.rot }; H.wallBuilt && H.wallBuilt(w); T(() => H.wallRemoved && H.wallRemoved({ id: w.id }), 30000); }
+        else if (ev === 'cola') { H.cola && H.cola({ id: G.id }); H.hpUpdate && H.hpUpdate({ id: G.id, hp: Math.min(G.maxHp, G.hp + 30), hitBy: null }); }
+        else if (ev === 'reset') {
+          if (G.dead) return; H.hpUpdate({ id: G.id, hp: 0, hitBy: null }); H.playerDied({ id: G.id, killerId: null });
+          T(() => H.respawn({ id: G.id, pos: spawn, hp: G.maxHp }), 2200);
+        } else if (ev === 'chat') H.chat && H.chat({ id: G.id, name: me.username, rank: me.rank, text: String(d) });
+        else if (ev === 'getFriends' && cb) cb({});
+      }
+    };
+    return sock;
+  }
   const Game = {
     isRunning: () => running,
+    test(map, onExit) {
+      if (running) return;
+      if (!window.MapKit || !window.BrickChar) { OB.toast('Game engine failed to load. Reload the page.'); return; }
+      running = true; G = freshState(); G.testMode = true; G.testExit = onExit || null;
+      OB.setInGame(true);
+      rect('gameUI').classList.remove('hidden');
+      rect('respawnMsg').classList.add('hidden'); rect('toast').classList.add('hidden');
+      rect('placeTitle').textContent = 'Test Play'; rect('lbBody').innerHTML = ''; rect('chatLog').innerHTML = '';
+      rect('leaveBtn').textContent = 'Back to Studio';
+      ensureRenderer(); resize(); Sfx.resume();
+      socket = makeTestSocket(map); bindSocket();
+      const me = OB.me();
+      socket.H.init({ id: 'me', maxHp: 100, place: { name: 'Test Play', builtinMap: null, map, voidY: socket.voidY },
+        self: { avatar: me.avatarRender, pos: socket.spawn, hp: 100 }, players: [], walls: [] });
+      sysLine('Test Play - nothing is published. Click "Back to Studio" when done.');
+    },
     debug: () => G,
     start(placeId, placeName) {
       if (running) return;
@@ -1596,12 +1772,13 @@
     },
     stop() {
       if (!running) return;
-      running = false;
+      running = false; const testExit = G && G.testMode ? G.testExit : null;
       try { if (socket) { socket.emit('leavePlace'); socket.disconnect(); } } catch (e) { /* ignore */ }
       socket = null;
       cleanup(); G = null;
       rect('gameUI').classList.add('hidden');
       OB.setInGame(false);
+      if (testExit) { testExit(); return; }
       OB.refreshMe().catch(() => {});
     }
   };
