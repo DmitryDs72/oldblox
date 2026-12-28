@@ -168,7 +168,7 @@
     return {
       t: p.t, n: p.n || LABEL[p.t], p: v3(p.p, [0, 0, 0]), s: v3(p.s, d.s).map((v) => Math.max(0.2, v)), r: v3(p.r, [0, 0, 0]),
       c: /^#[0-9a-fA-F]{6}$/.test(p.c) ? p.c : d.c, m: p.m || d.m, a: p.a !== false, v: p.t === 'speed' ? num(p.v, 50) : undefined,
-      src: p.t === 'script' ? String(p.src == null ? DEFAULT_SRC : p.src).slice(0, 20000) : undefined
+      src: p.t === 'script' ? String(p.src == null ? DEFAULT_SRC : p.src).slice(0, 20000) : (typeof p.src === 'string' && p.src ? p.src.slice(0, 20000) : undefined)
     };
   }
 
@@ -215,7 +215,8 @@
     return { sky: 'day', parts };
   }
 
-  window.MapKit = { DEFAULTS, LABEL, normPart, buildObject, disposeObject, colliders, build, destroyBuilt, addLights, applySky, arenaMap };
+  const BLOCK_SRC = "-- This script lives inside the block. script.Parent is the block itself.\nlocal part = script.Parent\nprint('Script started inside ' .. part.Name)\n\npart.Touched:Connect(function()\n  print(part.Name .. ' was touched!')\n  part.Color = Color3.fromRGB(255, 80, 80)\nend)\n";
+  window.MapKit = { DEFAULTS, BLOCK_SRC, LABEL, normPart, buildObject, disposeObject, colliders, build, destroyBuilt, addLights, applySky, arenaMap };
 
   /* =====================================================================
      STUDIO (редактор)
@@ -224,10 +225,10 @@
   let renderer = null, scene = null, camera = null, lights = null, grid = null;
   const raycaster = new THREE.Raycaster(), mouse = new THREE.Vector2();
   let parts = [], uidSeq = 1, sel = null, tool = 'select', snap = 1, color = '#a3a2a5', material = 'plastic', sky = 'day';
-  let placeId = null, placeName = '', placeDesc = '', dirty = false;
+  let placeId = null, placeName = '', placeDesc = '', dirty = false, testing = false, gears = [1, 2, 3, 4, 5, 6], clip = null, multi = new Set(), commItems = [], commTab = 'model';
   const objs = new Map();
   const orbit = { yaw: 0.8, pitch: 0.6, dist: 70, target: new V3(0, 0, 0) };
-  let gizmo = null, handles = [], boxHelper = null, drag = null, orbiting = false, lastM = [0, 0];
+  let gizmo = null, handles = [], boxHelper = null, drag = null, orbiting = false, lastM = [0, 0], rcMoved = false;
   const undo = [], redo = [], keys = {};
   let lastT = 0;
 
@@ -246,10 +247,10 @@
   }
   function serialize() {
     return {
-      sky, parts: parts.map((p) => {
+      sky, gears: gears.slice(), parts: parts.map((p) => {
         const o = { t: p.t, n: p.n, p: p.p.map(r3), s: p.s.map(r3), r: p.r.map(r3), c: p.c, m: p.m, a: p.a };
         if (p.t === 'speed') o.v = p.v;
-        if (p.t === 'script') o.src = p.src || ''; return o;
+        if (p.t === 'script' || p.src) o.src = p.src || ''; return o;
       })
     };
   }
@@ -263,7 +264,6 @@
     scene = new THREE.Scene();
     camera = new THREE.PerspectiveCamera(60, 1, 0.1, 3000);
     lights = addLights(scene, 'day');
-    grid = new THREE.GridHelper(400, 100, 0x445566, 0x334455); grid.position.y = 0.02; grid.material.transparent = true; grid.material.opacity = 0.35; scene.add(grid);
   }
   function resize() {
     if (!renderer) return;
@@ -277,7 +277,7 @@
     camera.lookAt(orbit.target);
   }
   function loop(t) {
-    if (!opened) return;
+    if (!opened || testing) return;
     requestAnimationFrame(loop);
     const dt = Math.min(0.05, ((t || 0) - lastT) / 1000); lastT = t || 0;
     const sp = orbit.dist * 0.9 * dt, fx = -Math.sin(orbit.yaw), fz = -Math.cos(orbit.yaw), rx = Math.cos(orbit.yaw), rz = -Math.sin(orbit.yaw);
@@ -314,6 +314,7 @@
     clearScene();
     sky = ['day', 'dusk', 'night'].includes(map.sky) ? map.sky : 'day';
     MapKit.applySky(scene, sky, lights); $('#stSky').value = sky;
+    gears = Array.isArray(map.gears) ? map.gears.map(Number).filter((g) => g >= 1 && g <= 6) : [1, 2, 3, 4, 5, 6]; syncGears(); multi.clear();
     (map.parts || []).forEach((raw) => { const n = MapKit.normPart(raw); if (n) { n.uid = uidSeq++; parts.push(n); addObject(n); } });
     sel = null; undo.length = 0; redo.length = 0; dirty = false;
     renderExplorer(); refreshProps(); buildGizmo(); makeBoxHelper();
@@ -343,7 +344,7 @@
     const ul = $('#stExplorer'); ul.innerHTML = '';
     parts.forEach((p, i) => {
       const li = document.createElement('li'); li.dataset.uid = p.uid;
-      li.textContent = (i + 1) + '. ' + (p.n || MapKit.LABEL[p.t]); if (p.uid === sel) li.className = 'sel';
+      li.textContent = (i + 1) + '. ' + (p.n || MapKit.LABEL[p.t]) + (p.src && p.t !== 'script' ? '  [Lua]' : '') + (p.a === false ? '  [free]' : ''); if (p.uid === sel) li.className = 'sel'; else if (multi.has(p.uid)) li.className = 'sel2';
       ul.appendChild(li);
     });
     const s = ul.querySelector('li.sel'); if (s && s.scrollIntoView) s.scrollIntoView({ block: 'nearest' });
@@ -361,7 +362,7 @@
     });
     $('#pMaterial').value = p.m; $('#pAnchored').checked = !!p.a; $('#pSpeed').value = p.v || 50; $('#pSpeed').disabled = p.t !== 'speed';
   }
-  function refreshScriptBtn() { const p = cur(), b = $('#pEditScript'); if (b) b.classList.toggle('hidden', !(p && p.t === 'script')); }
+  function refreshScriptBtn() { const p = cur(), b = $('#pEditScript'); if (b) { b.classList.toggle('hidden', !p); b.textContent = p && p.src ? 'Edit Lua script (inside this block)...' : (p && p.t === 'script' ? 'Edit Lua script...' : 'Add Lua script to this block...'); } }
   function onPropChange() {
     const p = cur(); if (!p) return;
     pushUndo();
@@ -399,12 +400,103 @@
     if (sel === uid) sel = null;
     renderExplorer(); refreshProps(); buildGizmo(); makeBoxHelper();
   }
-  function duplicate() {
-    const p = cur(); if (!p || parts.length >= 1500) return;
-    pushUndo();
-    const c = JSON.parse(JSON.stringify(p)); c.uid = uidSeq++; c.p[0] += c.s[0] + 1;
-    parts.push(c); addObject(c); select(c.uid);
+  function duplicate() { const a = selected(); if (!a.length) return; const keep = clip; clip = JSON.parse(JSON.stringify(a)); pasteClip(null); clip = keep; }
+  function selected() { const out = []; const m = cur(); if (m) out.push(m); parts.forEach((p) => { if (multi.has(p.uid) && p !== m) out.push(p); }); return out; }
+  function openScriptEditor() {
+    const p = cur(); if (!p) return; const sm = $('#scriptModal');
+    $('#scriptSrc').value = p.src != null ? p.src : (p.t === 'script' ? '' : MapKit.BLOCK_SRC);
+    $('#scriptTitle').textContent = 'Script in "' + (p.n || 'Part') + '"  (script.Parent = this block)';
+    sm.classList.remove('hidden'); $('#scriptSrc').focus();
   }
+  function copySel() { const a = selected(); if (!a.length) return; clip = JSON.parse(JSON.stringify(a)); toast('Copied ' + a.length + ' part' + (a.length > 1 ? 's' : '')); }
+  function pasteClip(at) {
+    if (!clip || !clip.length) return;
+    if (parts.length + clip.length > 1500) { toast('Part limit reached (1500)'); return; }
+    pushUndo();
+    const cx = clip.reduce((a, p) => a + p.p[0], 0) / clip.length, cy = clip.reduce((a, p) => a + p.p[1], 0) / clip.length, cz = clip.reduce((a, p) => a + p.p[2], 0) / clip.length;
+    const dx = at ? snapV(at.x - cx) : clip[0].s[0] + 1, dy = at ? 0 : 0, dz = at ? snapV(at.z - cz) : 0;
+    multi.clear(); let last = null;
+    clip.forEach((src, i) => {
+      const c = JSON.parse(JSON.stringify(src)); c.uid = uidSeq++; c.p[0] += dx; c.p[1] += dy; c.p[2] += dz;
+      parts.push(c); addObject(c); last = c; if (i > 0) multi.add(c.uid);
+    });
+    if (last) select(clip.length > 1 ? parts[parts.length - clip.length].uid : last.uid);
+  }
+  function deleteSel() { const a = selected(); if (!a.length) return; pushUndo(); a.forEach((p) => removePart(p.uid)); multi.clear(); renderExplorer(); }
+  function syncGears() { for (let i = 1; i <= 6; i++) { const c = $('#stGear' + i); if (c) c.checked = gears.includes(i); } }
+  /* ---------- контекстное меню (ПКМ по блоку) ---------- */
+  function hideCtx() { const m = $('#stCtx'); if (m) m.classList.add('hidden'); }
+  function showCtx(x, y) {
+    const m = $('#stCtx'), p = cur(); if (!m) return;
+    const items = [];
+    if (p) {
+      items.push(['Copy  (Ctrl+C)', copySel], ['Duplicate  (Ctrl+D)', duplicate]);
+      items.push(['Delete  (Del)', deleteSel]);
+      items.push(['Focus  (F)', focusSel]);
+      items.push([p.src ? 'Edit Lua script...' : 'Insert Lua script into block...', openScriptEditor]);
+      if (['part', 'sphere', 'wedge'].includes(p.t)) items.push([p.a === false ? 'Anchor (freeze in place)' : 'Unanchor (physics: falls and breaks)', () => { pushUndo(); p.a = p.a === false; refreshProps(); renderExplorer(); }]);
+      items.push(['Save to Community Toolbox...', () => publishModel()]);
+    }
+    items.push(['Paste  (Ctrl+V)', () => pasteClip(null), !clip]);
+    m.innerHTML = '';
+    items.forEach(([label, fn, dis]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.disabled = !!dis;
+      b.addEventListener('mousedown', (e) => e.stopPropagation());
+      b.addEventListener('click', () => { hideCtx(); fn(); }); m.appendChild(b);
+    });
+    m.classList.remove('hidden');
+    const W = window.innerWidth, H = window.innerHeight; m.style.left = Math.min(x, W - 250) + 'px'; m.style.top = Math.min(y, H - items.length * 30 - 12) + 'px';
+  }
+  /* ---------- общий Toolbox (модели и скрипты других создателей) ---------- */
+  function renderComm() {
+    const ul = $('#stComm'); if (!ul) return; ul.innerHTML = '';
+    $$('#stCommTabs button').forEach((b) => b.classList.toggle('active', b.dataset.k === commTab));
+    const q = ($('#stCommSearch').value || '').toLowerCase();
+    const list = commItems.filter((i) => i.kind === commTab && (!q || i.name.toLowerCase().includes(q) || i.creatorName.toLowerCase().includes(q)));
+    if (!list.length) { const li = document.createElement('li'); li.className = 'muted'; li.textContent = 'Nothing here yet.'; ul.appendChild(li); return; }
+    list.forEach((i) => {
+      const li = document.createElement('li'); li.dataset.id = i.id;
+      li.innerHTML = '<b></b><small></small>'; li.firstChild.textContent = i.name;
+      li.lastChild.textContent = ' by ' + i.creatorName + (i.kind === 'model' ? ' - ' + i.count + ' parts' : '');
+      ul.appendChild(li);
+    });
+  }
+  async function loadComm() {
+    try { const r = await cfg.api('GET', '/api/toolbox'); commItems = r.items || []; renderComm(); } catch (e) { /* ignore */ }
+  }
+  async function insertComm(id) {
+    try {
+      const r = await cfg.api('GET', '/api/toolbox/' + id), it = r.item;
+      if (it.kind === 'script') {
+        const p = cur();
+        if (p) { pushUndo(); p.src = it.data.src; renderExplorer(); refreshScriptBtn(); toast('Script inserted into "' + p.n + '"'); }
+        else { addPart('script'); const q = cur(); if (q) { q.src = it.data.src; q.n = it.name.slice(0, 40); renderExplorer(); } toast('Script added'); }
+      } else {
+        const raw = (it.data.parts || []); if (!raw.length) return;
+        if (parts.length + raw.length > 1500) { toast('Part limit reached (1500)'); return; }
+        pushUndo(); multi.clear(); const t = orbit.target; let first = null;
+        raw.forEach((rp, i) => {
+          const n = MapKit.normPart(rp); if (!n) return;
+          n.p = [snapV(t.x) + n.p[0], Math.max(0, snapV(t.y)) + n.p[1], snapV(t.z) + n.p[2]]; n.uid = uidSeq++;
+          parts.push(n); addObject(n); if (!first) first = n; else multi.add(n.uid);
+        });
+        if (first) select(first.uid); toast('Inserted "' + it.name + '"');
+      }
+    } catch (e) { toast(e.message || 'Could not insert'); }
+  }
+  async function publishModel() {
+    const a = selected(); if (!a.length) { toast('Select a block first (Shift+click adds more blocks)'); return; }
+    const name = (prompt('Name of your model:', a.length === 1 ? a[0].n : 'My model') || '').trim(); if (!name) return;
+    const cx = a.reduce((x, p) => x + p.p[0], 0) / a.length, cz = a.reduce((x, p) => x + p.p[2], 0) / a.length, miny = Math.min(...a.map((p) => p.p[1] - p.s[1] / 2));
+    const data = { parts: a.map((p) => { const o = JSON.parse(JSON.stringify(p)); delete o.uid; o.p = [r3(o.p[0] - cx), r3(o.p[1] - miny), r3(o.p[2] - cz)]; return o; }) };
+    try { await cfg.api('POST', '/api/toolbox', { kind: 'model', name, data }); toast('Published to the Community Toolbox'); commTab = 'model'; loadComm(); } catch (e) { toast(e.message || 'Publish failed'); }
+  }
+  async function publishScript() {
+    const p = cur(); if (!p || !(p.src || '').trim()) { toast('Select a block or Script that has Lua code'); return; }
+    const name = (prompt('Name of your script:', p.n || 'My script') || '').trim(); if (!name) return;
+    try { await cfg.api('POST', '/api/toolbox', { kind: 'script', name, data: { src: p.src } }); toast('Script published to the Community Toolbox'); commTab = 'script'; loadComm(); } catch (e) { toast(e.message || 'Publish failed'); }
+  }
+
   function focusSel() {
     const p = cur(); if (!p) return;
     orbit.target.set(p.p[0], p.p[1], p.p[2]); orbit.dist = clamp(Math.max(p.s[0], p.s[1], p.s[2]) * 2.5 + 12, 12, 400);
@@ -515,7 +607,8 @@
   }
   function onDown(e) {
     if (!opened) return;
-    if (e.button === 2) { orbiting = true; lastM = [e.clientX, e.clientY]; return; }
+    hideCtx();
+    if (e.button === 2) { orbiting = true; rcMoved = false; lastM = [e.clientX, e.clientY]; return; }
     if (e.button !== 0) return;
     setRay(e);
     if (gizmo) { const hit = raycaster.intersectObjects(handles, false)[0]; if (hit) { startDrag(hit.object.userData.h); return; } }
@@ -524,17 +617,25 @@
     if (uid && tool === 'material') { pushUndo(); const p = parts.find((x) => x.uid === uid); p.m = material; rebuildObj(p); refreshProps(); return; }
     if (uid && tool === 'delete') { pushUndo(); removePart(uid); return; }
     if (tool === 'paint' || tool === 'material' || tool === 'delete') return;
-    select(uid);
+    if (e.shiftKey && uid && sel && uid !== sel) { if (multi.has(uid)) multi.delete(uid); else multi.add(uid); renderExplorer(); return; }
+    multi.clear(); select(uid);
   }
   function onMove(e) {
     if (!opened) return;
     if (drag) { dragMove(e); return; }
     if (orbiting) {
+      if (Math.abs(e.clientX - lastM[0]) + Math.abs(e.clientY - lastM[1]) > 3) rcMoved = true;
       orbit.yaw -= (e.clientX - lastM[0]) * 0.006; orbit.pitch = clamp(orbit.pitch + (e.clientY - lastM[1]) * 0.006, -1.4, 1.5);
       lastM = [e.clientX, e.clientY];
     }
   }
-  function onUp() { drag = null; orbiting = false; }
+  function onUp(e) {
+    const wasOrbit = orbiting; drag = null; orbiting = false;
+    if (wasOrbit && !rcMoved && e && e.button === 2 && opened && !testing && e.target === $('#stCanvas')) {
+      setRay(e); const uid = pickPart(); if (uid) { if (!selected().some((p) => p.uid === uid)) { multi.clear(); select(uid); } } else { multi.clear(); select(null); }
+      showCtx(e.clientX, e.clientY);
+    }
+  }
 
   /* ---------- привязка UI (один раз) ---------- */
   function buildPalettes() {
@@ -558,9 +659,18 @@
     $('#pColorRow').addEventListener('click', (e) => { const s = e.target.closest('.swatch'), p = cur(); if (s && p) { pushUndo(); setColor(p, s.dataset.color); } });
     $('#stExplorer').addEventListener('click', (e) => { const li = e.target.closest('li'); if (li) select(parseInt(li.dataset.uid, 10)); });
     PIDS.forEach((id) => $('#' + id).addEventListener('change', onPropChange));
+    for (let i = 1; i <= 6; i++) $('#stGear' + i).addEventListener('change', () => { gears = [1, 2, 3, 4, 5, 6].filter((g) => $('#stGear' + g).checked); dirty = true; });
+    $('#stTest').addEventListener('click', () => { if (cfg.onTest) { hideCtx(); cfg.onTest(serialize()); } });
+    $$('#stCommTabs button').forEach((b) => b.addEventListener('click', () => { commTab = b.dataset.k; renderComm(); }));
+    $('#stCommSearch').addEventListener('input', renderComm);
+    $('#stComm').addEventListener('click', (e) => { const li = e.target.closest('li[data-id]'); if (li) insertComm(parseInt(li.dataset.id, 10)); });
+    $('#stCommPubModel').addEventListener('click', publishModel);
+    $('#stCommPubScript').addEventListener('click', publishScript);
+    $('#stCommRefresh').addEventListener('click', loadComm);
+    $('#stCtx').addEventListener('contextmenu', (e) => e.preventDefault());
     const sm = $('#scriptModal');
-    $('#pEditScript').addEventListener('click', () => { const p = cur(); if (!p || p.t !== 'script') return; $('#scriptSrc').value = p.src || ''; $('#scriptTitle').textContent = 'Script: ' + (p.n || 'Script'); sm.classList.remove('hidden'); $('#scriptSrc').focus(); });
-    $('#scriptSave').addEventListener('click', () => { const p = cur(); if (p && p.t === 'script') { pushUndo(); p.src = $('#scriptSrc').value.slice(0, 20000); toast('Script saved'); } sm.classList.add('hidden'); });
+    $('#pEditScript').addEventListener('click', openScriptEditor);
+    $('#scriptSave').addEventListener('click', () => { const p = cur(); if (p) { pushUndo(); const v = $('#scriptSrc').value.slice(0, 20000); p.src = (p.t === 'script' || v.trim()) ? v : undefined; toast('Script saved'); renderExplorer(); refreshScriptBtn(); } sm.classList.add('hidden'); });
     $('#scriptCancel').addEventListener('click', () => sm.classList.add('hidden'));
     $('#scriptSrc').addEventListener('keydown', (e) => {
       e.stopPropagation();
@@ -578,10 +688,10 @@
     cv.addEventListener('mousedown', onDown);
     window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
     cv.addEventListener('contextmenu', (e) => e.preventDefault());
-    cv.addEventListener('wheel', (e) => { e.preventDefault(); orbit.dist = clamp(orbit.dist * (1 + Math.sign(e.deltaY) * 0.1), 4, 800); }, { passive: false });
+    cv.addEventListener('wheel', (e) => { hideCtx(); e.preventDefault(); orbit.dist = clamp(orbit.dist * (1 + Math.sign(e.deltaY) * 0.1), 4, 800); }, { passive: false });
     window.addEventListener('resize', resize);
     window.addEventListener('keydown', (e) => {
-      if (!opened) return;
+      if (!opened || testing) return;
       const tg = e.target && e.target.tagName;
       if (tg === 'INPUT' || tg === 'SELECT' || tg === 'TEXTAREA') return;
       if (!$('#publishModal').classList.contains('hidden') || !$('#scriptModal').classList.contains('hidden')) return;
@@ -589,14 +699,16 @@
         if (e.code === 'KeyZ') { e.preventDefault(); if (e.shiftKey) doRedo(); else doUndo(); }
         else if (e.code === 'KeyY') { e.preventDefault(); doRedo(); }
         else if (e.code === 'KeyD') { e.preventDefault(); duplicate(); }
+        else if (e.code === 'KeyC') { e.preventDefault(); copySel(); }
+        else if (e.code === 'KeyV') { e.preventDefault(); pasteClip(null); }
         return;
       }
       keys[e.code] = true;
       const tl = { Digit1: 'select', Digit2: 'move', Digit3: 'scale', Digit4: 'rotate', Digit5: 'paint', Digit6: 'material', Digit7: 'delete' }[e.code];
       if (tl) setTool(tl);
-      else if (e.code === 'Delete' || e.code === 'Backspace') { const p = cur(); if (p) { e.preventDefault(); pushUndo(); removePart(p.uid); } }
+      else if (e.code === 'Delete' || e.code === 'Backspace') { if (cur()) { e.preventDefault(); deleteSel(); } }
       else if (e.code === 'KeyF') focusSel();
-      else if (e.code === 'Escape') select(null);
+      else if (e.code === 'Escape') { hideCtx(); multi.clear(); select(null); }
     });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
     window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
@@ -628,10 +740,14 @@
       opened = true; resize();
       load(o.map && o.map.parts ? o.map : template());
       orbit.target.set(0, 0, 0); orbit.dist = 70; orbit.yaw = 0.8; orbit.pitch = 0.6;
-      setTool('select'); lastT = 0; requestAnimationFrame(loop);
+      setTool('select'); lastT = 0; testing = false; requestAnimationFrame(loop); loadComm();
+    },
+    setTesting(b) {
+      testing = !!b; $('#studio').classList.toggle('hidden', testing); document.body.classList.toggle('inStudio', !testing);
+      if (!testing && opened) { resize(); lastT = 0; requestAnimationFrame(loop); }
     },
     close() {
-      opened = false; clearGizmo(); drag = null; orbiting = false;
+      opened = false; testing = false; hideCtx(); clearGizmo(); drag = null; orbiting = false;
       $('#studio').classList.add('hidden'); $('#publishModal').classList.add('hidden'); document.body.classList.remove('inStudio');
       if (cfg && cfg.onExit) cfg.onExit();
     }
