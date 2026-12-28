@@ -115,6 +115,13 @@
     p.catch(() => modelCache.delete(url));
     return p;
   }
+  const texCache = new Map();
+  function loadTexture(url, glb) {
+    const key = url + (glb ? '#g' : '');
+    if (texCache.has(key)) return texCache.get(key);
+    const p = new Promise((res, rej) => { new THREE.TextureLoader().load(url, (t) => { t.flipY = !glb; t.needsUpdate = true; res(t); }, undefined, rej); });
+    texCache.set(key, p); p.catch(() => texCache.delete(key)); return p;
+  }
   function toLambert(m) {
     return new THREE.MeshLambertMaterial({
       color: m && m.color ? m.color.clone() : new THREE.Color(0xcccccc), map: (m && m.map) || null, flatShading: true,
@@ -131,13 +138,16 @@
     parent.add(holder);
     const url = hat.url || (hat.id ? window.Tex.assetUrl(hat.id) : null);
     if (!url) return;
-    loadModel(url, hat.fileType).then((src) => {
+    const texUrl = hat.texUrl || (hat.tex && hat.id ? '/asset/' + hat.id + '/tex' : null);
+    const texP = texUrl ? loadTexture(texUrl, hat.fileType === 'glb') : Promise.resolve(null);
+    Promise.all([loadModel(url, hat.fileType), texP.catch(() => null)]).then(([src, tex]) => {
       if (!holder.parent) return;
       const m = src.clone(true);
       m.traverse((o) => {
         if (!o.isMesh) return;
         o.castShadow = true; o.userData.sharedGeo = true;
         o.material = Array.isArray(o.material) ? o.material.map(toLambert) : toLambert(o.material);
+        if (tex) (Array.isArray(o.material) ? o.material : [o.material]).forEach((mt) => { mt.map = tex; mt.color.set(0xffffff); mt.needsUpdate = true; });
       });
       const bb = new THREE.Box3().setFromObject(m), size = new THREE.Vector3(), ctr = new THREE.Vector3();
       bb.getSize(size); bb.getCenter(ctr);
@@ -237,6 +247,16 @@
   }
 
   /* ---------- Гиры в руке (слоты 1-6; +Z = «вперёд», когда рука вытянута) ---------- */
+  const MODEL_SLOT = { sword: 1, ball: 2, trowel: 3, cola: 4, gun: 5, rocket: 6, launcher: 6 };
+  function buildCustomTool(spec) {
+    const m = MODEL_SLOT[String((spec && spec.model) || '').toLowerCase()];
+    if (m) return buildTool(m);
+    const sz = (spec && spec.size) || [0.5, 0.5, 3], c = '#' + ((spec && spec.color) || [0.7, 0.7, 0.75]).map((v) => ('0' + Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16)).slice(-2)).join('');
+    const g = new THREE.Group();
+    const w = Math.max(0.1, Math.min(6, sz[0])), h = Math.max(0.1, Math.min(6, sz[1])), d = Math.max(0.2, Math.min(8, sz[2]));
+    g.add(box(0.2, 0.2, 0.6, '#6b3f1d', 0, 0, 0)); g.add(box(w, h, d, c, 0, 0, 0.3 + d / 2));
+    return g;
+  }
   function buildTool(slot) {
     const g = new THREE.Group();
     if (slot === 1) { // Linked Sword
@@ -349,11 +369,11 @@
       if (rank && window.Tex) icon = Tex.rankIcon(rank, 56, () => { if (tok === this._nameTok) build(); });
       build();
     }
-    setHolding(slot) {
+    setHolding(slot, spec) {
       this.holding = slot | 0;
       while (this.toolMount.children.length) { const t = this.toolMount.children[0]; this.toolMount.remove(t); disposeTree(t); }
       this.toolMount.rotation.set(0, 0, 0);
-      if (this.holding > 0) this.toolMount.add(buildTool(this.holding));
+      if (this.holding > 6) this.toolMount.add(buildCustomTool(spec)); else if (this.holding > 0) this.toolMount.add(buildTool(this.holding));
     }
 
     swing() { this.act = { name: 'swing', t: 0, dur: 0.3 }; }
