@@ -86,7 +86,7 @@ let db = null, dirty = false, saveTimer = null;
 function emptyDb() {
   return {
     meta: { nextUserId: 3, nextAssetId: 1, nextPlaceId: 2, nextPostId: 1, bytes: 0, removedBuiltins: [], epicFaceId: null },
-    users: {}, assets: {}, places: {}, posts: [], files: {}, sessions: {}, reports: []
+    users: {}, assets: {}, places: {}, posts: [], files: {}, sessions: {}, reports: [], toolbox: []
   };
 }
 function normalizeDb() {
@@ -96,6 +96,7 @@ function normalizeDb() {
   ['users', 'assets', 'places', 'files', 'sessions'].forEach((k) => { if (!db[k] || typeof db[k] !== 'object') db[k] = e[k]; });
   if (!Array.isArray(db.posts)) db.posts = [];
   if (!Array.isArray(db.reports)) db.reports = [];
+  if (!Array.isArray(db.toolbox)) db.toolbox = [];
   Object.values(db.users).forEach((u) => {
     if (!Array.isArray(u.friends)) u.friends = [];
     if (!Array.isArray(u.reqIn)) u.reqIn = [];
@@ -246,7 +247,7 @@ function assetSummary(a) {
   return {
     id: a.id, type: a.type, name: a.name, desc: a.desc || '', price: a.price || 0, creatorId: a.creatorId,
     creatorName: c ? c.username : '?', created: a.created, builtin: a.builtin || null, fileType: a.fileType || null,
-    config: a.config || null, offsale: !!a.offsale
+    config: a.config || null, offsale: !!a.offsale, hasTex: !!db.files['t' + a.id], hasThumb: !!db.files['i' + a.id]
   };
 }
 function createAsset(o) {
@@ -361,7 +362,7 @@ function renderAvatar(u) {
   const a = u.avatar;
   const sum = (id) => {
     const x = id ? db.assets[id] : null;
-    return x ? { id: x.id, type: x.type, builtin: x.builtin || null, fileType: x.fileType || null, config: x.config || null } : null;
+    return x ? { id: x.id, type: x.type, builtin: x.builtin || null, fileType: x.fileType || null, config: x.config || null, tex: !!db.files['t' + x.id] } : null;
   };
   return {
     colors: a.colors, capDir: a.capDir || 'front',
@@ -462,13 +463,15 @@ function sanitizeMap(m) {
       m: MATERIALS.includes(p.m) ? p.m : 'plastic', a: p.a !== false
     };
     if (p.t === 'speed') o.v = clampNum(p.v, 20, 120, 50);
-    if (p.t === 'script') { if (++scripts > 40) continue; o.src = String(p.src == null ? '' : p.src).slice(0, 20000); }
+    if (p.t === 'script') { if (++scripts > 60) continue; o.src = String(p.src == null ? '' : p.src).slice(0, 20000); }
+    else if (typeof p.src === 'string' && p.src.trim() && scripts < 60) { scripts++; o.src = p.src.slice(0, 20000); }
     parts.push(o);
   }
   const sky = ['day', 'dusk', 'night'].includes(m.sky) ? m.sky : 'day';
+  const gears = Array.isArray(m.gears) ? [...new Set(m.gears.map(Number).filter((g) => Number.isInteger(g) && g >= 1 && g <= 6))] : [1, 2, 3, 4, 5, 6];
   const spawns = parts.filter((p) => p.t === 'spawn').map((p) => [p.p[0], p.p[1] + p.s[1] / 2 + 3, p.p[2]]);
   let minY = 0; parts.forEach((p) => { if (p.t !== 'script') minY = Math.min(minY, p.p[1] - p.s[1] / 2); });
-  return { map: { parts, sky }, spawns: spawns.length ? spawns : [[0, 10, 0]], voidY: Math.max(-2500, minY - 60) };
+  return { map: { parts, sky, gears }, spawns: spawns.length ? spawns : [[0, 10, 0]], voidY: Math.max(-2500, minY - 60) };
 }
 
 /* =====================================================================
@@ -678,6 +681,46 @@ app.get('/api/leaderboard', (req, res) => {
 
 app.post('/api/me/notices/clear', auth, J, (req, res) => { req.user.notices = []; markDirty(); res.json({ ok: true }); });
 
+/* ---------- Общий Toolbox: модели и скрипты, которые публикуют создатели ---------- */
+app.get('/api/toolbox', auth, (req, res) => {
+  res.json({ items: db.toolbox.slice().reverse().slice(0, 300).map((i) => ({
+    id: i.id, kind: i.kind, name: i.name, creatorId: i.creatorId, creatorName: i.creatorName, created: i.created,
+    count: i.kind === 'model' ? i.data.parts.length : 0, mine: i.creatorId === req.user.id })) });
+});
+app.get('/api/toolbox/:id', auth, (req, res) => {
+  const it = db.toolbox.find((x) => x.id === parseInt(req.params.id, 10));
+  if (!it) return res.status(404).json({ error: 'Not found' });
+  res.json({ item: it });
+});
+app.post('/api/toolbox', auth, J, (req, res) => {
+  const u = req.user, b = req.body || {};
+  const kind = b.kind === 'script' ? 'script' : 'model', name = line(b.name, 40);
+  if (!name) return res.status(400).json({ error: 'Name is required' });
+  const mine = db.toolbox.filter((x) => x.creatorId === u.id);
+  if (mine.length >= 60 && !isStaff(u)) return res.status(400).json({ error: 'You already published 60 toolbox items' });
+  let data;
+  if (kind === 'script') {
+    const src = String((b.data && b.data.src) || '').slice(0, 20000);
+    if (!src.trim()) return res.status(400).json({ error: 'The script is empty' });
+    data = { src };
+  } else {
+    const raw = b.data && Array.isArray(b.data.parts) ? b.data.parts.slice(0, 300) : [];
+    const clean = sanitizeMap({ parts: raw.filter((p) => p && p.t !== 'script') });
+    if (!clean || !clean.map.parts.length) return res.status(400).json({ error: 'The model has no valid parts' });
+    data = { parts: clean.map.parts };
+  }
+  const id = db.meta.nextToolboxId = (db.meta.nextToolboxId || 0) + 1;
+  db.toolbox.push({ id, kind, name, data, creatorId: u.id, creatorName: u.username, created: now() });
+  if (db.toolbox.length > 3000) db.toolbox.shift();
+  markDirty(); res.json({ ok: true, id });
+});
+app.delete('/api/toolbox/:id', auth, (req, res) => {
+  const i = db.toolbox.findIndex((x) => x.id === parseInt(req.params.id, 10));
+  if (i < 0) return res.status(404).json({ error: 'Not found' });
+  if (db.toolbox[i].creatorId !== req.user.id && !isStaff(req.user)) return res.status(403).json({ error: 'Not yours' });
+  db.toolbox.splice(i, 1); markDirty(); res.json({ ok: true });
+});
+
 /* ---------- Жалобы (reports) ---------- */
 const REPORT_KINDS = ['user', 'item', 'place', 'post'];
 const REPORT_REASONS = ['Inappropriate content', 'Harassment or bullying', 'Cheating or exploiting', 'Scam', 'Spam', 'Other'];
@@ -780,8 +823,8 @@ app.get('/api/asset/:id', optAuth, (req, res) => {
   if (!a || (a.offsale && !(req.user && (isStaff(req.user) || req.user.inventory.includes(a.id))))) return res.status(404).json({ error: 'Not found' });
   res.json(Object.assign(assetSummary(a), { owned: !!(req.user && req.user.inventory.includes(a.id)) }));
 });
-app.get('/asset/:id/file', (req, res) => {
-  const f = db.files[req.params.id];
+app.get('/asset/:id/:kind(file|tex|thumb)', (req, res) => {
+  const f = db.files[({ file: '', tex: 't', thumb: 'i' }[req.params.kind]) + req.params.id];
   if (!f) return res.status(404).end();
   res.setHeader('Content-Type', f.mime);
   res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -820,11 +863,27 @@ function handleUpload(req, res, asAdmin) {
     if (!info) return res.status(400).json({ error: 'Image must be a valid .png or .jpg file' });
     if (info.w > 2048 || info.h > 2048) return res.status(400).json({ error: 'Image is too big (max 2048x2048)' });
   }
+  let texInfo = null, texBuf = null, thumbBuf = null;
+  if (type === 'hat') {
+    if (b.texData) {
+      try { texBuf = Buffer.from(String(b.texData), 'base64'); } catch (e) { return res.status(400).json({ error: 'Bad texture data' }); }
+      texInfo = sniffImage(texBuf);
+      if (!texInfo || texBuf.length > 1024 * 1024) return res.status(400).json({ error: 'Texture must be a .png or .jpg up to 1 MB' });
+      if (texInfo.w > 2048 || texInfo.h > 2048) return res.status(400).json({ error: 'Texture is too big (max 2048x2048)' });
+    }
+    if (b.thumb) {
+      try { thumbBuf = Buffer.from(String(b.thumb), 'base64'); } catch (e) { thumbBuf = null; }
+      const ti = thumbBuf && sniffImage(thumbBuf);
+      if (!ti || ti.mime !== 'image/png' || thumbBuf.length > 200 * 1024 || ti.w > 512 || ti.h > 512) thumbBuf = null;
+    }
+  }
   const creatorId = asAdmin ? ((findUser(b.asAccount) || u).id) : u.id;
   const a = createAsset({
     type, name: b.name, desc: b.desc, creatorId, price: asAdmin ? b.price : Math.min(clampNum(b.price, 0, 100, 0), 100),
     fileType: info.ext, mime: info.mime, buf, config, offsale: asAdmin ? (!!b.offsale || (!!b.rewardEpic && type === 'face')) : false
   });
+  if (texBuf) { db.files['t' + a.id] = { mime: texInfo.mime, b64: texBuf.toString('base64') }; db.meta.bytes += texBuf.length; }
+  if (thumbBuf) { db.files['i' + a.id] = { mime: 'image/png', b64: thumbBuf.toString('base64') }; db.meta.bytes += thumbBuf.length; }
   if (asAdmin && b.rewardEpic && type === 'face') { db.meta.epicFaceId = a.id; markDirty(); }
   const owner = getUser(creatorId); if (owner && !owner.inventory.includes(a.id)) owner.inventory.push(a.id);
   res.json({ ok: true, item: assetSummary(a) });
@@ -984,7 +1043,7 @@ app.delete('/api/admin/asset/:id', adminOnly, (req, res) => {
   if (a.builtin === 'face_default') return res.status(400).json({ error: 'The default face is required and cannot be deleted' });
   if (a.builtin && !db.meta.removedBuiltins.includes(a.builtin)) db.meta.removedBuiltins.push(a.builtin);
   if (db.meta.epicFaceId === a.id) db.meta.epicFaceId = null;
-  if (db.files[a.id]) { db.meta.bytes -= Math.floor(db.files[a.id].b64.length * 0.75); delete db.files[a.id]; }
+  [a.id, 't' + a.id, 'i' + a.id].forEach((k) => { if (db.files[k]) { db.meta.bytes -= Math.floor(db.files[k].b64.length * 0.75); delete db.files[k]; } });
   delete db.assets[a.id];
   Object.values(db.users).forEach((u) => {
     u.inventory = u.inventory.filter((i) => i !== a.id);
@@ -1149,6 +1208,7 @@ io.on('connection', (socket) => {
 
     room.spawns = (place.spawns && place.spawns.length) ? place.spawns : [[0, 10, 0]];
     room.voidY = typeof place.voidY === 'number' ? place.voidY : -50;
+    room.gears = new Set(place.map && Array.isArray(place.map.gears) ? place.map.gears : [1, 2, 3, 4, 5, 6]);
     const sp = room.spawns[Math.floor(Math.random() * room.spawns.length)];
     const p = {
       id: socket.id, uid: user.id, user, name: user.username, nickColor: nickColorFor(user), creator: user.creator, rank: rankOf(user),
@@ -1201,6 +1261,7 @@ io.on('connection', (socket) => {
   socket.on('attack', (d) => {
     const c = ctx(); if (!c || c.p.dead || !d) return;
     const { room, p } = c, type = d.type === 'lunge' ? 'lunge' : 'swing';
+    if (room.gears && !room.gears.has(1)) return;
     if (!cooldownOk(p, type, CD[type])) return;
     emitRoom(room, 'attack', { id: p.id, type });
     for (const t of room.players.values()) {
@@ -1212,6 +1273,7 @@ io.on('connection', (socket) => {
   socket.on('fire', (d) => {
     const c = ctx(); if (!c || c.p.dead || !d || !PROJ[d.kind] || !Array.isArray(d.pos) || !Array.isArray(d.vel)) return;
     const { room, p } = c, cfg = PROJ[d.kind];
+    if (room.gears && !room.gears.has({ ball: 2, paint: 5, rocket: 6 }[d.kind])) return;
     if (!cooldownOk(p, 'fire_' + d.kind, cfg.cd)) return;
     const id = room.seq++;
     room.projs.set(id, { id, kind: d.kind, owner: p.id, t: now(), hit: new Set(), boomed: false });
@@ -1253,6 +1315,7 @@ io.on('connection', (socket) => {
   socket.on('buildWall', (d) => {
     const c = ctx(); if (!c || c.p.dead || !d || !Array.isArray(d.pos)) return;
     const { room, p } = c;
+    if (room.gears && !room.gears.has(3)) return;
     if (!cooldownOk(p, 'wall', CD.wall)) return;
     const own = [...room.walls.values()].filter((w) => w.owner === p.id);
     if (own.length >= 3) {
@@ -1268,6 +1331,7 @@ io.on('connection', (socket) => {
   socket.on('cola', () => {
     const c = ctx(); if (!c || c.p.dead) return;
     const { room, p } = c;
+    if (room.gears && !room.gears.has(4)) return;
     if (!cooldownOk(p, 'cola', CD.cola)) return;
     p.hp = Math.min(MAX_HP, p.hp + 30);
     emitRoom(room, 'cola', { id: p.id });
