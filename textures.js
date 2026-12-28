@@ -525,7 +525,9 @@
       bg('#0d69ac');
       if (b) { drawDecal(g, b, W); return; }
     } else if (item.type === 'hat') {
-      bg('#dfe8e3'); drawHatGlyph(canvas, b || 'custom'); return;
+      bg('#dfe8e3'); drawHatGlyph(canvas, b || 'custom');
+      if (item.hasThumb && item.id) loadImage('/asset/' + item.id + '/thumb').then((im) => { g.fillStyle = '#dfe8e3'; g.fillRect(0, 0, W, H); g.drawImage(im, 0, 0, W, H); }).catch(() => { /* ignore */ });
+      return;
     } else if (item.type === 'gear') {
       bg('#dfe8e3'); drawIcon(canvas, b || ''); return;
     } else if (item.type === 'shirt') bg('#cfd8d4');
